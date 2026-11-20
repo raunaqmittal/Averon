@@ -1,0 +1,138 @@
+"""
+Application configuration — single source of truth for all settings.
+
+All environment variables are loaded here via Pydantic Settings.
+No other module should read os.environ directly.
+
+Usage:
+    from averon.config import get_settings
+    settings = get_settings()
+    model = settings.llm_tier_fast
+"""
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """
+    Application settings loaded from environment variables and .env file.
+
+    Pydantic Settings reads variables in this priority order:
+    1. Environment variables (highest priority)
+    2. .env file
+    3. Field defaults (lowest priority)
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",          # Silently ignore unknown env vars
+        case_sensitive=False,    # GROQ_API_KEY == groq_api_key
+    )
+
+    # -------------------------------------------------------------------------
+    # Application
+    # -------------------------------------------------------------------------
+    app_env: str = "development"   # development | production | test
+    app_name: str = "Averon"
+
+    # -------------------------------------------------------------------------
+    # LLM Model Aliases
+    # NEVER hardcode model names in application code — update these env vars
+    # when Groq/Gemini change their free-tier roster.
+    # -------------------------------------------------------------------------
+    llm_tier_fast: str = "groq/llama-3.1-8b-instant"
+    """Fastest + cheapest model. Used for: intent classification, extraction."""
+
+    llm_tier_reasoning: str = "groq/llama-3.3-70b-versatile"
+    """Strongest model. Used for: DAG planning, final synthesis."""
+
+    llm_tier_verifier: str = "gemini/gemini-2.0-flash-lite"
+    """Cross-family verifier (Gemini checks Groq output — no same-model bias)."""
+
+    llm_tier_guard: str = "groq/llama-prompt-guard-2-86m"
+    """Lightweight prompt injection guard."""
+
+    # -------------------------------------------------------------------------
+    # LLM API Keys
+    # -------------------------------------------------------------------------
+    groq_api_key: str = ""
+    gemini_api_key: str = ""
+    openrouter_api_key: str = ""   # Optional — tertiary fallback
+
+    # -------------------------------------------------------------------------
+    # Database (Neon Serverless PostgreSQL)
+    # Use NEON_POOL_URL for application runtime (PgBouncer pooled connection)
+    # Use NEON_DATABASE_URL for migrations (direct connection)
+    # -------------------------------------------------------------------------
+    neon_database_url: str = "postgresql://averon:averon@localhost:5432/averon_dev"
+    """Direct connection — migrations only. Default: local docker-compose."""
+
+    neon_pool_url: str = "postgresql://averon:averon@localhost:5432/averon_dev"
+    """PgBouncer pooled connection — application runtime. Default: local."""
+
+    db_pool_min_size: int = 2
+    db_pool_max_size: int = 5
+    """Connection pool size. Keep small on Render Free (512 MB RAM)."""
+
+    # -------------------------------------------------------------------------
+    # API Authentication
+    # Leave empty in development to bypass auth (all requests pass through).
+    # In production: set a strong random key.
+    # Generate: python -c "import secrets; print(secrets.token_urlsafe(32))"
+    # -------------------------------------------------------------------------
+    api_key: str = ""
+
+    # -------------------------------------------------------------------------
+    # Langfuse Observability
+    # -------------------------------------------------------------------------
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "https://cloud.langfuse.com"
+
+    # -------------------------------------------------------------------------
+    # Rate Limiting — protects shared free LLM quotas
+    # -------------------------------------------------------------------------
+    max_workflows_per_hour: int = 5
+    max_workflows_per_day: int = 20
+
+    # -------------------------------------------------------------------------
+    # Agent Safety Limits
+    # -------------------------------------------------------------------------
+    max_recursion_limit: int = 15
+    """LangGraph recursion_limit. Hard ceiling on agent steps."""
+
+    max_tokens_per_workflow: int = 25_000
+    """Hard token budget per workflow. Prevents runaway LLM loops."""
+
+    # -------------------------------------------------------------------------
+    # HITL Approval
+    # -------------------------------------------------------------------------
+    approval_sla_hours: int = 48
+    """Hours before a pending approval_request expires and auto-rejects."""
+
+    # -------------------------------------------------------------------------
+    # Risk Tier Thresholds (USD)
+    # These match the enterprise policy documents exactly.
+    # Changing them here without updating the policy docs breaks Scenario 3.
+    # -------------------------------------------------------------------------
+    tier_0_max_usd: float = 500.0
+    """Tier 0 auto-approve: total ≤ this amount (preferred vendor, no PII)."""
+
+    tier_1_max_usd: float = 5_000.0
+    """Tier 1 manager approval: total ≤ this amount."""
+    # Tier 2: total > tier_1_max_usd OR unapproved vendor OR PII flag
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """
+    Return the cached Settings instance.
+    Uses lru_cache so the .env file is read only once at startup.
+
+    In tests, call get_settings.cache_clear() to reload settings.
+    """
+    return Settings()
+

@@ -1,0 +1,105 @@
+[project]
+name = "averon"
+version = "0.1.0"
+description = "Agentic AI Procurement & Vendor Approval Workflow Service"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    # Web framework
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "python-multipart>=0.0.19",
+
+    # Data validation
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.6.0",
+
+    # Database (psycopg3 — NOT psycopg2)
+    "psycopg[binary,pool]>=3.2.0",
+
+    # LLM routing (provider-agnostic)
+    "litellm>=1.55.0",
+
+    # Agent orchestration (pinned major; see CLAUDE.md for version rationale)
+    "langgraph>=1.0.0",
+    "langgraph-checkpoint-postgres>=2.0.0",
+
+    # Document parsing (zero ML weights — fits Render Free 512 MB)
+    "pymupdf4llm>=0.0.17",
+    "python-docx>=1.1.0",
+
+    # HTTP client
+    "httpx>=0.28.0",
+
+    # Observability
+    "langfuse>=3.0.0",
+    "opentelemetry-sdk>=1.28.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.28.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "httpx>=0.28.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+]
+eval = [
+    "deepeval>=1.4.0",
+    "ragas>=0.2.0",
+    "datasets>=3.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# src layout: package lives at src/averon/
+packages = ["src/averon"]
+
+# ---------------------------------------------------------------------------
+# Ruff — linting + formatting
+# ---------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = [
+    "B008",  # FastAPI Depends() pattern: function calls in default arguments
+    "SIM108", # Ternary instead of if-else — not always cleaner
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["averon"]
+
+# ---------------------------------------------------------------------------
+# Mypy — type checking (non-strict during early development)
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.13"
+strict = false
+ignore_missing_imports = true
+packages = ["averon"]
+mypy_path = "src"
+
+# ---------------------------------------------------------------------------
+# Pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
+# CI: mock all LLM/HTTP calls in unit tests — no live API quota burned
+markers = [
+    "unit: Pure Python unit tests (no external services)",
+    "integration: Tests requiring a live Postgres instance",
+    "workflow: Full LangGraph workflow tests (mocked LLM nodes)",
+    "fault: Fault injection tests",
+    "live: Tests that make real LLM API calls (run nightly only)",
+]
+

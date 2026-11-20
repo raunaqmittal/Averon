@@ -1,0 +1,58 @@
+# =============================================================================
+# Averon — Local Development (docker-compose)
+# Spins up: PostgreSQL 16 + pgvector, FastAPI backend
+# Frontend (React) runs separately via: cd frontend && npm run dev
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL 16 with pgvector extension
+  # ---------------------------------------------------------------------------
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: averon_dev
+      POSTGRES_USER: averon
+      POSTGRES_PASSWORD: averon
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U averon -d averon_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ---------------------------------------------------------------------------
+  # FastAPI backend (hot-reload for development)
+  # ---------------------------------------------------------------------------
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file: .env
+    environment:
+      # Override DB URLs to use local docker compose postgres
+      NEON_DATABASE_URL: postgresql://averon:averon@db:5432/averon_dev
+      NEON_POOL_URL: postgresql://averon:averon@db:5432/averon_dev
+      APP_ENV: development
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      # Mount source for hot-reload
+      - ./src:/app/src
+      - ./scripts:/app/scripts
+      - ./data:/app/data
+    command: >
+      uvicorn averon.api.main:app
+      --host 0.0.0.0
+      --port 8000
+      --reload
+      --reload-dir /app/src
+
+volumes:
+  pgdata:
+    driver: local
+

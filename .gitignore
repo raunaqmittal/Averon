@@ -1,0 +1,68 @@
+# =============================================================================
+# Averon — .gitignore
+# =============================================================================
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+.eggs/
+htmlcov/
+.coverage
+coverage.xml
+*.cover
+.hypothesis/
+
+# Virtual environments (uv manages these)
+.venv/
+venv/
+env/
+ENV/
+
+# uv — DO commit uv.lock (reproducible builds)
+# uv.lock is intentionally NOT listed here
+
+# Environment — NEVER commit secrets
+.env
+.env.local
+.env.*.local
+
+# Node / Frontend (Cloudflare Pages deployment)
+node_modules/
+frontend/dist/
+frontend/.env.local
+frontend/.env.production
+frontend/.env.development.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Docker
+.docker/
+
+# Evaluation outputs (generated reports — commit selectively)
+evals/reports/*.json
+evals/reports/*.md
+!evals/reports/.gitkeep
+
+# Data — policy documents are committed; large binary files are not
+data/**/*.bin
+data/**/*.pkl
+
+# Logs
+*.log
+logs/
+

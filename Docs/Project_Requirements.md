@@ -1,0 +1,1 @@
+Build an agentic AI workflow that interprets a business request, reasons across multiple steps, retrieves enterprise knowledge, invokes external tools/APIs, and generates a structured response — with human-in-the-loop approval, hallucination checks, evaluation metrics, failure handling, and deployment as a production-ready service.
