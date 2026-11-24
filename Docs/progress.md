@@ -1,6 +1,6 @@
 # Averon — Implementation Progress
 
-> Last updated: 2026-11-21
+> Last updated: 2026-11-25
 
 ---
 
@@ -9,7 +9,7 @@
 ### What was done
 
 **Root config files:**
-- [x] `pyproject.toml` — uv project, requires-python=">=3.13", all deps including langgraph, fastapi, psycopg[binary,pool], litellm, pymupdf4llm, langfuse
+- [x] `pyproject.toml` — uv project, requires-python=">=3.13", initial deps (LangSmith planned for Phase 8 to replace initial Langfuse setup)
 - [x] `.env.example` — full env var template
 - [x] `.gitignore` — comprehensive Python gitignore
 - [x] `CLAUDE.md` — AI assistant context + 10 critical design rules
@@ -133,21 +133,23 @@ uv run pytest tests/unit/ -v -m unit                        ✅  20 passed in 2.
 
 | Phase | Key work |
 |---|---|
-| 2 | LLM gateway (LiteLLM routing, retry/backoff, structured output, token accounting) |
+| 2 | LLM gateway (LiteLLM unified routing, retry/backoff, structured output, token accounting) |
 | 3 | Tool registry, ERP DB tools (lookup_vendor, check_budget, create_purchase_order), FX API client |
 | 4 | IntentExtractor (tier_fast), DAGPlanner (tier_reasoning), cycle detection, validation |
 | 5 | Full LangGraph StateGraph: nodes, conditional edges, interrupt(), AsyncPostgresSaver |
 | 6 | DeterministicVerifier, GroundingVerifier (Gemini), RiskEngine, ApprovalService, API routes |
 | 7 | React + Vite frontend, Cloudflare Pages deployment |
-| 8 | ProcureBench-35 eval suite, Langfuse OTel integration, 2 ablation experiments |
+| 8 | ProcureBench-35 eval suite, LangSmith tracing & evaluation integration [PLANNED], 2 ablation experiments |
 | 9 | Render deployment, Dockerfile tuning, production env config |
 | 10 | Demo polish, README, project report |
 
 ---
 
-## Known Issues / Notes
+## Known Issues / Architecture Notes
 
+- **LangGraph vs. LangSmith separation:** LangGraph is the active in-process agent execution framework (state, nodes, edges, HITL interrupts, Postgres checkpoints). LangSmith is the planned observability, span tracing, and evaluation platform (scheduled for Phase 8). LangSmith is currently planned, not yet implemented.
+- **Google SDK recommendation:** Google officially deprecated `google-generativeai` in favor of the new unified `google-genai` SDK (`from google import genai`). When dependencies are updated, `google-genai` should replace `google-generativeai`.
 - `src/exceptions.py` and `src/logger.py` (0 bytes, leftover from old structure) — superseded by `src/averon/schemas/errors.py` and `src/averon/logging_config.py`. Can be deleted manually.
 - `src/components/`, `src/configs/`, `src/pipelines/` — empty leftover directories from old structure. Can be deleted.
-- Neon DB not provisioned yet — need to set `NEON_DATABASE_URL` and run `scripts/migrate.py` before Phase 1.
-- API keys not set in `.env` yet — need `GROQ_API_KEY` and `GEMINI_API_KEY` before Phase 2.
+- Neon DB not provisioned yet — need to set `NEON_DATABASE_URL` and run `scripts/migrate.py` to test live RAG store.
+- API keys not set in `.env` yet — need `GROQ_API_KEY` and `GEMINI_API_KEY` before Phase 2 live calls.

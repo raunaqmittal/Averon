@@ -11,9 +11,10 @@ Usage:
 
 import asyncio
 
-import google.generativeai as genai  # type: ignore[import]
+from google import genai  # google-genai SDK (replaces deprecated google-generativeai)
+from google.genai import types as genai_types
 
-EMBEDDING_MODEL = "models/text-embedding-004"
+EMBEDDING_MODEL = "text-embedding-004"
 EMBEDDING_DIM = 768
 # Gemini free tier allows up to 100 texts per batch call
 BATCH_SIZE = 100
@@ -35,7 +36,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
     """
 
     def __init__(self, api_key: str):
-        genai.configure(api_key=api_key)
+        self._client = genai.Client(api_key=api_key)
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         """
@@ -61,13 +62,14 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         return await loop.run_in_executor(None, self._sync_embed, texts)
 
     def _sync_embed(self, texts: list[str]) -> list[list[float]]:
-        """Synchronous Gemini API call (google-genai SDK is not async)."""
-        result = genai.embed_content(
+        """Synchronous Gemini API call (google-genai SDK is sync for embeddings)."""
+        result = self._client.models.embed_content(
             model=EMBEDDING_MODEL,
-            content=texts,
-            task_type="retrieval_document",
+            contents=texts,
+            config=genai_types.EmbedContentConfig(task_type="RETRIEVAL_DOCUMENT"),
         )
-        return result["embedding"] if len(texts) == 1 else result["embedding"]
+        # result.embeddings is a list of ContentEmbedding objects
+        return [list(e.values) for e in result.embeddings]
 
 
 class FakeEmbeddingProvider(EmbeddingProvider):

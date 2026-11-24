@@ -86,11 +86,20 @@ class Settings(BaseSettings):
     api_key: str = ""
 
     # -------------------------------------------------------------------------
-    # Langfuse Observability
+    # LangSmith Observability (Phase 8 — set these when ready to enable tracing)
     # -------------------------------------------------------------------------
-    langfuse_public_key: str = ""
-    langfuse_secret_key: str = ""
-    langfuse_host: str = "https://cloud.langfuse.com"
+    langsmith_tracing: bool = False
+    langsmith_endpoint: str = "https://api.smith.langchain.com"
+    langsmith_api_key: str = ""
+    langsmith_project: str = "averon"
+
+    # -------------------------------------------------------------------------
+    # CORS — allowed origins for the React frontend
+    # Development: allow_origins=["*"] is used automatically (see main.py)
+    # Production: set CORS_ALLOWED_ORIGINS=https://your-app.pages.dev
+    # Comma-separated list; leave empty to block all cross-origin requests.
+    # -------------------------------------------------------------------------
+    cors_allowed_origins: str = ""
 
     # -------------------------------------------------------------------------
     # Rate Limiting — protects shared free LLM quotas

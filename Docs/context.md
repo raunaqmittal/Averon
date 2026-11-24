@@ -18,15 +18,30 @@
 |---|---|---|
 | Language | Python 3.13.6 | uv 0.11.6 as package manager |
 | Backend | FastAPI + Uvicorn | 1 async worker on Render Free |
-| Agent orchestration | LangGraph 1.x | Single stateful agent (not multi-agent) |
-| LLM routing | LiteLLM SDK | Groq (primary) → Gemini (verifier) → OpenRouter (fallback) |
-| Database | Neon Serverless Postgres | pgvector + tsvector, $0 free tier |
+| Agent orchestration | LangGraph 1.x | Single stateful workflow agent (nodes, conditional edges, durable interrupt/resume) |
+| Tracing & Observability | LangSmith [PLANNED] | Replaces Langfuse; unified tracing, span observability, and eval datasets (Phase 8) |
+| LLM routing | LiteLLM SDK | Unified gateway: Groq (primary) → Gemini (verifier) → OpenRouter (fallback) |
+| Database | Neon Serverless Postgres | Relational state, AsyncPostgresSaver checkpoints, pgvector + tsvector ($0 free tier) |
 | RAG | pgvector HNSW + tsvector GIN | SQL RRF fusion, CRAG grading |
 | Auth | Bearer API key | env-configured, dev bypass when empty |
-| Observability | Langfuse Cloud | OTel tracing |
-| Evaluation | ProcureBench-35 | DeepEval + RAGAS, 2 ablation experiments |
+| Evaluation | ProcureBench-35 + LangSmith | DeepEval / RAGAS / LangSmith benchmarks, 2 ablation experiments [PLANNED] |
 | Frontend | React + Vite | Cloudflare Pages, $0 |
 | Packaging | uv + pyproject.toml | src layout, no setup.py |
+
+---
+
+## Architectural Separation: LangGraph vs. LangSmith
+
+It is vital to keep **LangGraph** and **LangSmith** conceptually and functionally distinct:
+- **LangGraph (Execution / Orchestration):** The in-process state machine orchestrating the agent. It manages `WorkflowState`, step transitions, DAG tool dispatch, deterministic verification gates, and durable human-in-the-loop pauses via `interrupt()` and `AsyncPostgresSaver`.
+- **LangSmith (Observability & Evaluation — Planned):** The external platform used for monitoring, tracing execution steps/spans, debugging prompt outputs, latency/token auditing, and executing automated evaluation datasets (ProcureBench-35) and ablations. LangSmith integration is scheduled for **Phase 8 (planned, not yet implemented)**.
+
+---
+
+## Google GenAI SDK Verification Note
+- **Modern Recommended SDK:** `google-genai` (the official Google Gen AI SDK, using `from google import genai`), unified across Gemini Developer API and Vertex AI.
+- **Legacy SDK:** `google-generativeai` is officially deprecated by Google.
+- *Architecture Note:* Early prototype retrieval stubs reference `google.generativeai`; production migration will target the official `google-genai` SDK.
 
 ---
 
@@ -198,9 +213,12 @@ NEON_POOL_URL=postgresql://...      # pooled — app runtime
 # API Auth (leave empty in dev to bypass)
 API_KEY=
 
-# Observability
-LANGFUSE_PUBLIC_KEY=pk-lf-...
-LANGFUSE_SECRET_KEY=sk-lf-...
+# Observability & Evaluation (LangSmith — Planned for Phase 8)
+# Replaces legacy Langfuse setup
+LANGSMITH_TRACING=true
+LANGSMITH_ENDPOINT=https://api.smith.langchain.com
+LANGSMITH_API_KEY=lsv2_pt_...
+LANGSMITH_PROJECT=averon
 ```
 
 ---
@@ -235,27 +253,27 @@ uv run python scripts/seed_db.py
 
 ---
 
-## Deployment (Strictly \$0)
+## Deployment (Strictly $0)
 
 | Service | Use | Free Tier Limits |
 |---|---|---|
 | **Render** | FastAPI backend | 512 MB RAM, 15-min sleep |
 | **Neon** | PostgreSQL + pgvector | 1 GB storage, 300-500ms cold start |
 | **Cloudflare Pages** | React frontend | Unlimited bandwidth |
-| **Langfuse Cloud** | Observability | 50K events/month |
+| **LangSmith** | Tracing & Evaluation (Planned) | Developer / Free tier |
 | **Groq** | Primary LLM | Free tier (rate limited) |
 | **Gemini API** | Verifier LLM | Free tier (trains on data — synthetic only!) |
 
 ---
 
-## Knowledge Documents (Phase 1 — to be created in `data/policies/`)
+## Knowledge Documents (Phase 1 — created in `data/policies/`)
 
-1. `procurement_policy_v2.1.md` — Current active policy (Tier 0: ≤\$500, Tier 1: ≤\$5,000)
-2. `procurement_policy_v1.8.md` — Superseded policy (old threshold: \$3,500) — status=SUPERSEDED in DB
+1. `procurement_policy_v2.1.md` — Current active policy (Tier 0: ≤$500, Tier 1: ≤$5,000)
+2. `procurement_policy_v1.8.md` — Superseded policy (old threshold: $3,500) — status=SUPERSEDED in DB
 3. `it_saas_checklist.md` — IT Security checklist for SaaS purchases (PII/data handling)
 4. `preferred_vendors.csv` — Approved vendor list (CDW Corp, etc.)
 5. `hardware_cap_schedule.md` — Per-category hardware spending caps
-6. `budget_guide.md` — Cost center budget codes and owner contacts
+6. `budget_guide.md` — Cost center budget codes and owner contacts (optional/planned)
 
 ---
 
@@ -280,13 +298,13 @@ ERS = 0.25·S_ret + 0.25·S_tool + 0.20·S_det + 0.20·S_ground + 0.10·S_schema
 | Phase | Description | Status |
 |---|---|---|
 | 0 | Environment & repository setup | ✅ **COMPLETE** |
-| 1 | Knowledge documents & RAG retrieval pipeline | 🔜 Next |
-| 2 | LLM gateway & provider fallback chain | ⬜ |
+| 1 | Knowledge documents & RAG retrieval pipeline | ✅ **COMPLETE** |
+| 2 | LLM gateway & provider fallback chain (LiteLLM) | ← **CURRENT** |
 | 3 | Tool registry & external integrations | ⬜ |
 | 4 | Planner & intent extractor | ⬜ |
-| 5 | LangGraph orchestration (full workflow) | ⬜ |
+| 5 | LangGraph orchestration (full stateful workflow) | ⬜ |
 | 6 | Verification, risk engine & security | ⬜ |
 | 7 | React frontend (Cloudflare Pages) | ⬜ |
-| 8 | Evaluation, observability & CI | ⬜ |
+| 8 | LangSmith observability, ProcureBench-35 eval suite & CI | ⬜ (Planned) |
 | 9 | Docker, deployment & production hardening | ⬜ |
 | 10 | Demo polish & documentation | ⬜ |

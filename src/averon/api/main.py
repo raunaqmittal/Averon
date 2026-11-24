@@ -82,11 +82,17 @@ def create_app() -> FastAPI:
     # -------------------------------------------------------------------------
     # CORS
     # Development: allow all origins (Vite dev server on localhost:5173)
-    # Production: locked to Cloudflare Pages domain via env var
+    # Production: locked to Cloudflare Pages domain via CORS_ALLOWED_ORIGINS env var
+    # Set CORS_ALLOWED_ORIGINS=https://averon.pages.dev in production .env
     # -------------------------------------------------------------------------
+    if settings.app_env == "development":
+        cors_origins: list[str] = ["*"]
+    else:
+        cors_origins = [o.strip() for o in settings.cors_allowed_origins.split(",") if o.strip()]
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"] if settings.app_env == "development" else [],
+        allow_origins=cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

@@ -31,10 +31,11 @@ dependencies = [
     # HTTP client
     "httpx>=0.28.0",
 
-    # Observability
-    "langfuse>=3.0.0",
-    "opentelemetry-sdk>=1.28.0",
-    "opentelemetry-exporter-otlp-proto-http>=1.28.0",
+    # Embedding (modern google-genai SDK — replaces deprecated google-generativeai)
+    "google-genai>=0.8.0",
+
+    # Observability (LangSmith — Phase 8; listed here so the dep is installable)
+    "langsmith>=0.2.0",
 ]
 
 [dependency-groups]

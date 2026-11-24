@@ -7,7 +7,7 @@ Averon is a **production-grade agentic AI workflow service** for Procurement, Ve
 - External tool/API invocation (vendor DB, budget DB, FX rate API, PO creation)
 - Human-in-the-loop approval (durable LangGraph interrupt() + PostgreSQL checkpoint)
 - Hallucination verification (deterministic Python + cross-family Gemini judge)
-- Evaluation metrics (ProcureBench-35 + ablations + Langfuse OTel)
+- Evaluation metrics & tracing (ProcureBench-35 + LangSmith [planned])
 - Failure handling (retry/backoff, LiteLLM provider failover, circuit breakers)
 - Production deployment ($0: Render Free + Neon Free + Cloudflare Pages)
 
@@ -16,13 +16,13 @@ Averon is a **production-grade agentic AI workflow service** for Procurement, Ve
 |---|---|
 | Language | Python 3.13.6 · uv 0.11.6 |
 | Backend | FastAPI + Uvicorn (1 async worker) |
-| Orchestration | LangGraph 1.x (single stateful agent) |
-| LLM routing | LiteLLM SDK → Groq (primary) + Gemini (verifier) + OpenRouter (fallback) |
-| Database | Neon Serverless Postgres + pgvector + tsvector |
+| Agent Orchestration | LangGraph 1.x (single stateful agent, conditional routing, HITL interrupt/resume) |
+| Tracing & Observability | LangSmith (planned — replaces Langfuse; OTel tracing & evaluation datasets) |
+| LLM Routing | LiteLLM SDK → Groq (primary) + Gemini (verifier) + OpenRouter (fallback) |
+| Database | Neon Serverless Postgres + pgvector (halfvec) + tsvector |
 | RAG | pgvector HNSW + tsvector GIN, SQL RRF, CRAG grading |
 | Auth | Bearer API key (env-configured, dev bypass when empty) |
-| Observability | Langfuse Cloud (OTel) |
-| Evaluation | ProcureBench-35 + DeepEval + RAGAS |
+| Evaluation | ProcureBench-35 + LangSmith eval suite [planned] |
 | Frontend | React + Vite → Cloudflare Pages |
 | Packaging | uv + pyproject.toml (src layout) |
 
@@ -73,7 +73,9 @@ src/averon/           ← Main Python package (src layout)
 
 9. **Never put secrets in LLM context.** API keys, DB URLs, and other secrets stay in env vars. Never injected into prompts.
 
-10. **Free-tier Gemini trains on data.** Only synthetic/redacted data may be sent to free-tier Gemini API. Display "Demo Mode — Synthetic Data Only" notice in UI.
+10. **Free-tier Gemini trains on data.** Only synthetic/redacted data may be sent to free-tier Gemini API. Display "Demo Mode — Synthetic Data Only" notice in UI. Note on SDK: `google-genai` is the modern official Google GenAI SDK; legacy `google-generativeai` is deprecated.
+
+11. **LangGraph vs. LangSmith distinction.** LangGraph handles runtime agent execution and stateful workflow control flow (nodes, edges, interrupts, Postgres checkpointing). LangSmith handles external tracing, observability spans, and evaluation datasets/benchmarks. LangSmith integration is **planned** for Phase 8, not yet active in runtime code.
 
 ## Business Use Case — ProcureGuard Ops
 An employee submits a natural-language purchase request. The agent:

@@ -16,6 +16,104 @@ from uuid import UUID
 from averon.db.pool import get_connection
 from averon.schemas.evidence import EvidenceChunk
 
+# ---------------------------------------------------------------------------
+# Static SQL templates — no f-strings in SQL (Rule 2).
+# Two variants: with and without status filter. Chosen at call time.
+# ---------------------------------------------------------------------------
+_SQL_WITH_STATUS = """
+WITH vector_ranked AS (
+    SELECT
+        dc.id,
+        ROW_NUMBER() OVER (
+            ORDER BY dc.embedding <=> %s::halfvec
+        ) AS vector_rank
+    FROM document_chunks dc
+    JOIN knowledge_documents kd ON kd.id = dc.document_id
+    WHERE dc.embedding IS NOT NULL
+      AND kd.status = %s
+),
+text_ranked AS (
+    SELECT
+        dc.id,
+        ROW_NUMBER() OVER (
+            ORDER BY ts_rank(dc.fts, plainto_tsquery('english', %s)) DESC
+        ) AS text_rank
+    FROM document_chunks dc
+    JOIN knowledge_documents kd ON kd.id = dc.document_id
+    WHERE dc.fts @@ plainto_tsquery('english', %s)
+      AND kd.status = %s
+),
+fused AS (
+    SELECT
+        COALESCE(vr.id, tr.id) AS id,
+        (1.0 / (60 + COALESCE(vr.vector_rank, 1000)))
+        + (1.0 / (60 + COALESCE(tr.text_rank, 1000))) AS rrf_score
+    FROM vector_ranked vr
+    FULL OUTER JOIN text_ranked tr ON tr.id = vr.id
+)
+SELECT
+    dc.id,
+    dc.document_id,
+    kd.doc_key,
+    kd.version,
+    kd.status,
+    dc.section_heading,
+    dc.page_num,
+    dc.content,
+    f.rrf_score
+FROM fused f
+JOIN document_chunks dc ON dc.id = f.id
+JOIN knowledge_documents kd ON kd.id = dc.document_id
+ORDER BY f.rrf_score DESC
+LIMIT %s
+"""
+
+_SQL_NO_STATUS = """
+WITH vector_ranked AS (
+    SELECT
+        dc.id,
+        ROW_NUMBER() OVER (
+            ORDER BY dc.embedding <=> %s::halfvec
+        ) AS vector_rank
+    FROM document_chunks dc
+    JOIN knowledge_documents kd ON kd.id = dc.document_id
+    WHERE dc.embedding IS NOT NULL
+),
+text_ranked AS (
+    SELECT
+        dc.id,
+        ROW_NUMBER() OVER (
+            ORDER BY ts_rank(dc.fts, plainto_tsquery('english', %s)) DESC
+        ) AS text_rank
+    FROM document_chunks dc
+    JOIN knowledge_documents kd ON kd.id = dc.document_id
+    WHERE dc.fts @@ plainto_tsquery('english', %s)
+),
+fused AS (
+    SELECT
+        COALESCE(vr.id, tr.id) AS id,
+        (1.0 / (60 + COALESCE(vr.vector_rank, 1000)))
+        + (1.0 / (60 + COALESCE(tr.text_rank, 1000))) AS rrf_score
+    FROM vector_ranked vr
+    FULL OUTER JOIN text_ranked tr ON tr.id = vr.id
+)
+SELECT
+    dc.id,
+    dc.document_id,
+    kd.doc_key,
+    kd.version,
+    kd.status,
+    dc.section_heading,
+    dc.page_num,
+    dc.content,
+    f.rrf_score
+FROM fused f
+JOIN document_chunks dc ON dc.id = f.id
+JOIN knowledge_documents kd ON kd.id = dc.document_id
+ORDER BY f.rrf_score DESC
+LIMIT %s
+"""
+
 
 class HybridSearchStore:
     """Stores document chunks and runs hybrid vector + full-text search."""
@@ -35,29 +133,31 @@ class HybridSearchStore:
         Insert a knowledge document record. Returns the document UUID.
         If a document with the same doc_key + version exists, return its ID.
         """
-        async with get_connection() as conn:
-            row = await conn.fetchone(
+        async with get_connection() as conn, conn.cursor() as cur:
+            await cur.execute(
                 """
-                SELECT id FROM knowledge_documents
-                WHERE doc_key = %s AND version = %s
-                """,
+                    SELECT id FROM knowledge_documents
+                    WHERE doc_key = %s AND version = %s
+                    """,
                 (doc_key, version),
             )
+            row = await cur.fetchone()
             if row:
                 return row[0]
 
-            row = await conn.fetchone(
+            await cur.execute(
                 """
-                INSERT INTO knowledge_documents
-                    (doc_key, title, doc_type, version, status,
-                     effective_date, source_hash, file_path)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                RETURNING id
-                """,
+                    INSERT INTO knowledge_documents
+                        (doc_key, title, doc_type, version, status,
+                         effective_date, source_hash, file_path)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id
+                    """,
                 (doc_key, title, doc_type, version, status, effective_date, source_hash, file_path),
             )
+            row = await cur.fetchone()
             await conn.commit()
-            return row[0]
+            return row[0]  # type: ignore[index]
 
     async def upsert_chunk(
         self,
@@ -80,21 +180,21 @@ class HybridSearchStore:
         embedding_str = "[" + ",".join(str(v) for v in embedding) + "]"
         meta_json = json.dumps(metadata or {})
 
-        async with get_connection() as conn:
-            row = await conn.fetchone(
+        async with get_connection() as conn, conn.cursor() as cur:
+            await cur.execute(
                 """
-                INSERT INTO document_chunks
-                    (document_id, chunk_index, section_heading,
-                     page_num, content, embedding, metadata)
-                VALUES (%s, %s, %s, %s, %s, %s::halfvec, %s::jsonb)
-                ON CONFLICT (document_id, chunk_index)
-                DO UPDATE SET
-                    content = EXCLUDED.content,
-                    embedding = EXCLUDED.embedding,
-                    section_heading = EXCLUDED.section_heading,
-                    metadata = EXCLUDED.metadata
-                RETURNING id
-                """,
+                    INSERT INTO document_chunks
+                        (document_id, chunk_index, section_heading,
+                         page_num, content, embedding, metadata)
+                    VALUES (%s, %s, %s, %s, %s, %s::halfvec, %s::jsonb)
+                    ON CONFLICT (document_id, chunk_index)
+                    DO UPDATE SET
+                        content = EXCLUDED.content,
+                        embedding = EXCLUDED.embedding,
+                        section_heading = EXCLUDED.section_heading,
+                        metadata = EXCLUDED.metadata
+                    RETURNING id
+                    """,
                 (
                     str(document_id),
                     chunk_index,
@@ -105,8 +205,9 @@ class HybridSearchStore:
                     meta_json,
                 ),
             )
+            row = await cur.fetchone()
             await conn.commit()
-            return row[0]
+            return row[0]  # type: ignore[index]
 
     async def hybrid_search(
         self,
@@ -130,78 +231,20 @@ class HybridSearchStore:
         """
         embedding_str = "[" + ",".join(str(v) for v in query_embedding) + "]"
 
-        status_clause = ""
         if status_filter:
-            status_clause = "AND kd.status = %s"
-
-        sql = f"""
-        WITH vector_ranked AS (
-            SELECT
-                dc.id,
-                ROW_NUMBER() OVER (
-                    ORDER BY dc.embedding <=> %s::halfvec
-                ) AS vector_rank
-            FROM document_chunks dc
-            JOIN knowledge_documents kd ON kd.id = dc.document_id
-            WHERE dc.embedding IS NOT NULL
-            {status_clause if status_filter else ""}
-        ),
-        text_ranked AS (
-            SELECT
-                dc.id,
-                ROW_NUMBER() OVER (
-                    ORDER BY ts_rank(dc.fts, plainto_tsquery('english', %s)) DESC
-                ) AS text_rank
-            FROM document_chunks dc
-            JOIN knowledge_documents kd ON kd.id = dc.document_id
-            WHERE dc.fts @@ plainto_tsquery('english', %s)
-            {status_clause if status_filter else ""}
-        ),
-        fused AS (
-            SELECT
-                COALESCE(vr.id, tr.id) AS id,
-                (1.0 / (60 + COALESCE(vr.vector_rank, 1000)))
-                + (1.0 / (60 + COALESCE(tr.text_rank, 1000))) AS rrf_score
-            FROM vector_ranked vr
-            FULL OUTER JOIN text_ranked tr ON tr.id = vr.id
-        )
-        SELECT
-            dc.id,
-            dc.document_id,
-            kd.doc_key,
-            kd.version,
-            kd.status,
-            dc.section_heading,
-            dc.page_num,
-            dc.content,
-            f.rrf_score
-        FROM fused f
-        JOIN document_chunks dc ON dc.id = f.id
-        JOIN knowledge_documents kd ON kd.id = dc.document_id
-        ORDER BY f.rrf_score DESC
-        LIMIT %s
-        """
-
-        # Adjust params: query_text appears twice in SQL (vector search and text search)
-        if status_filter:
-            sql_params = [
-                embedding_str,                   # vector CTE <=> operator
-                status_filter,                   # vector CTE status filter
-                query_text,                      # text CTE ts_rank
-                query_text,                      # text CTE @@ plainto_tsquery
-                status_filter,                   # text CTE status filter
-                top_k,
-            ]
+            sql = _SQL_WITH_STATUS
+            # embedding, status (vector CTE), query_text x2, status (text CTE), top_k
+            sql_params = (
+                embedding_str, status_filter, query_text, query_text, status_filter, top_k
+            )
         else:
-            sql_params = [
-                embedding_str,
-                query_text,
-                query_text,
-                top_k,
-            ]
+            sql = _SQL_NO_STATUS
+            # embedding, query_text x2, top_k
+            sql_params = (embedding_str, query_text, query_text, top_k)
 
-        async with get_connection() as conn:
-            rows = await conn.fetch(sql, sql_params)
+        async with get_connection() as conn, conn.cursor() as cur:
+            await cur.execute(sql, sql_params)
+            rows = await cur.fetchall()
 
         chunks = []
         for row in rows:
