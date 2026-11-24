@@ -14,16 +14,25 @@ Averon is a **production-grade agentic AI workflow service** for Procurement, Ve
 ## Stack
 | Layer | Technology |
 |---|---|
+| Language | Python 3.13.6 · uv 0.11.6 |
 | Backend | FastAPI + Uvicorn (1 async worker) |
 | Orchestration | LangGraph 1.x (single stateful agent) |
 | LLM routing | LiteLLM SDK → Groq (primary) + Gemini (verifier) + OpenRouter (fallback) |
 | Database | Neon Serverless Postgres + pgvector + tsvector |
 | RAG | pgvector HNSW + tsvector GIN, SQL RRF, CRAG grading |
-| Auth | Bearer API key (env-configured) |
+| Auth | Bearer API key (env-configured, dev bypass when empty) |
 | Observability | Langfuse Cloud (OTel) |
 | Evaluation | ProcureBench-35 + DeepEval + RAGAS |
 | Frontend | React + Vite → Cloudflare Pages |
-| Packaging | uv + pyproject.toml |
+| Packaging | uv + pyproject.toml (src layout) |
+
+## LLM Models (never hardcode — use `settings.llm_tier_*`)
+| Setting | Default | Used For |
+|---|---|---|
+| `llm_tier_fast` | `groq/llama-3.1-8b-instant` | Intent extraction, quick classification |
+| `llm_tier_reasoning` | `groq/llama-3.3-70b-versatile` | DAG planning, final synthesis |
+| `llm_tier_verifier` | `gemini/gemini-2.0-flash-lite` | Cross-family hallucination check |
+| `llm_tier_guard` | `groq/llama-prompt-guard-2-86m` | Prompt injection guard |
 
 ## Project Structure
 ```
@@ -85,17 +94,45 @@ An employee submits a natural-language purchase request. The agent:
 3. **Multi-Fault Rejection:** ShadowAI Labs retainer, superseded policy claim, vendor HTTP 504, unregistered vendor → Tier 2 pause, human rejects, zero PO created
 
 ## Implementation Phases
-- Phase 0: Environment & repository setup ← CURRENT
-- Phase 1: Enterprise knowledge documents & retrieval
-- Phase 2: LLM gateway & core schemas
-- Phase 3: Tool registry & external integrations
-- Phase 4: Planner & intent extractor
-- Phase 5: LangGraph orchestration (full workflow)
-- Phase 6: Verification, risk engine & security
-- Phase 7: React frontend (Cloudflare Pages)
-- Phase 8: Evaluation, observability & CI
-- Phase 9: Docker, deployment & production hardening
-- Phase 10: Demo polish & documentation
+
+| Phase | Description | Status |
+|---|---|---|
+| 0 | Environment & repository setup | ✅ COMPLETE |
+| 1 | Enterprise knowledge documents & RAG pipeline | ✅ COMPLETE |
+| 2 | LLM gateway & provider fallback chain | ← **CURRENT** |
+| 3 | Tool registry & external integrations | ⬜ |
+| 4 | Planner & intent extractor | ⬜ |
+| 5 | LangGraph orchestration (full workflow) | ⬜ |
+| 6 | Verification, risk engine & security | ⬜ |
+| 7 | React frontend (Cloudflare Pages) | ⬜ |
+| 8 | Evaluation, observability & CI | ⬜ |
+| 9 | Docker, deployment & production hardening | ⬜ |
+| 10 | Demo polish & documentation | ⬜ |
+
+### Phase 0 — What's Done ✅
+- All `src/averon/` modules created (config, db, api, schemas, llm, retrieval, tools, planner, verification, approval, orchestration)
+- `math_engine.py` and `reliability_score.py` **fully implemented**
+- 20/20 unit tests passing (`test_config`, `test_ers`, `test_health`, `test_math_engine`)
+- FastAPI app boots: `GET /health` → `{"status":"ok","service":"Averon","version":"0.1.0"}`
+- 177 packages resolved, ruff clean
+
+### Phase 1 — What's Done ✅
+- **Policy docs** in `data/policies/`: `procurement_policy_v2.1.md` (ACTIVE), `procurement_policy_v1.8.md` (SUPERSEDED, old $3,500 threshold), `it_saas_checklist.md`, `preferred_vendors.csv` (11 vendors), `hardware_cap_schedule.md`
+- **`retrieval/parser.py`** — dispatches .md / .pdf / .docx / .csv to right parser
+- **`retrieval/chunker.py`** — section-aware split on `##` headings, 400-token windows, 50-token overlap
+- **`retrieval/embedder.py`** — `GeminiEmbeddingProvider` async batching; `FakeEmbeddingProvider` for tests
+- **`retrieval/store.py`** — `HybridSearchStore`: upsert + SQL RRF hybrid search (pgvector + BM25)
+- **`retrieval/crag.py`** — `CRAGGrader`: LLM grades CORRECT/AMBIGUOUS/INCORRECT + regex temporal conflict detector
+- **`scripts/ingest.py`** — full parse → chunk → embed → store pipeline, idempotent
+- **Migration** — added `UNIQUE INDEX document_chunks_doc_chunk_uniq` for ON CONFLICT upsert
+- Ruff ✅ · 20/20 unit tests ✅
+
+### Phase 2 — What To Do Next 🔜
+Implement `src/averon/llm/gateway.py` — the LiteLLM routing layer:
+1. `LLMGateway.complete()` — async call with retry/backoff (Groq → OpenRouter fallback)
+2. Structured output support (Pydantic model → JSON mode)
+3. Token accounting (track usage per workflow)
+4. Provider failover: if Groq rate-limits, automatically retry on OpenRouter
 
 ## Common Commands
 ```bash

@@ -1,6 +1,6 @@
 # Averon — Implementation Progress
 
-> Last updated: 2026-11-20
+> Last updated: 2026-11-21
 
 ---
 
@@ -88,38 +88,48 @@ GET /health                ✅  {"status":"ok","service":"Averon","version":"0.1
 
 ---
 
-## Phase 1 — Knowledge Documents & RAG Pipeline 🔜 NEXT
+## Phase 1 — Knowledge Documents & RAG Pipeline ✅ COMPLETE
 
-### What needs to be done
+### What was done
 
-**1. Write enterprise policy documents** in `data/policies/`:
-- `procurement_policy_v2.1.md` — active policy (Tier 0: ≤\$500, Tier 1: ≤\$5,000)
-- `procurement_policy_v1.8.md` — superseded (old threshold: \$3,500) — to test temporal conflict
-- `it_saas_checklist.md` — SaaS/PII security checklist
-- `preferred_vendors.csv` — approved vendor list
-- `hardware_cap_schedule.md` — per-category caps
-- *(optional)* `budget_guide.md` — cost center codes
+**Policy documents** in `data/policies/`:
+- [x] `procurement_policy_v2.1.md` — ACTIVE policy (Tier 0: ≤$500, Tier 1: ≤$5,000, Tier 2: >$5,000 or PII)
+- [x] `procurement_policy_v1.8.md` — SUPERSEDED (old Tier 1 threshold: $3,500) — triggers temporal conflict in Scenario 3
+- [x] `it_saas_checklist.md` — IT Security checklist for SaaS/PII purchases
+- [x] `preferred_vendors.csv` — 11 vendors (CDW Corp, Dell, MS, Google, AWS = PREFERRED; EuroMetric, Zoom, Slack, Adobe = APPROVED; ShadowAI Labs = UNAPPROVED)
+- [x] `hardware_cap_schedule.md` — Per-category caps (Peripherals $500, Monitors $1,500, Laptops $3,000, etc.)
 
-**2. Implement retrieval pipeline:**
-- `retrieval/parser.py` — PyMuPDF4LLM for PDF, python-docx for DOCX, stdlib csv, plain text for MD
-- `retrieval/chunker.py` — section-aware splitting at `##` headings, 400-token max, 50-token overlap
-- `retrieval/embedder.py` — GeminiEmbeddingProvider (`models/text-embedding-004`, 768-dim)
-- `retrieval/store.py` — `upsert_chunk()`, `hybrid_search()` (pgvector HNSW + tsvector GIN, SQL RRF)
-- `retrieval/crag.py` — 3-way grader (CORRECT/AMBIGUOUS/INCORRECT) + temporal conflict detection
+**Retrieval pipeline** in `src/averon/retrieval/`:
+- [x] `parser.py` — `DocumentParser.parse()` dispatches on extension: .md (read), .pdf (pymupdf4llm), .docx (python-docx), .csv (DictReader → text table)
+- [x] `chunker.py` — `TextChunker.chunk()`: splits on ## headings first, then word-window (max 400 tokens ≈ 300 words, 50-token overlap), returns `Chunk` dataclasses with section_heading
+- [x] `embedder.py` — `GeminiEmbeddingProvider.embed()` async batching (100/batch) via `google-generativeai`. `FakeEmbeddingProvider` for unit tests (zero vectors, no API call)
+- [x] `store.py` — `HybridSearchStore`: `upsert_document()`, `upsert_chunk()` (ON CONFLICT upsert), `hybrid_search()` with SQL RRF fusion (vector + BM25)
+- [x] `crag.py` — `CRAGGrader.grade()`: LLM grades each chunk CORRECT/AMBIGUOUS/INCORRECT, then `_detect_temporal_conflict()` (regex-based, no LLM) flags v1.8 vs v2.1 threshold mismatch
 
-**3. Implement `scripts/ingest.py`** — parse → chunk → embed → store pipeline
+**Migration update** in `src/averon/db/migrations/001_initial_schema.sql`:
+- [x] Added `UNIQUE INDEX document_chunks_doc_chunk_uniq (document_id, chunk_index)` — required for ON CONFLICT upsert in `store.py`
 
-**4. Create HNSW index** after first data load:
-```sql
-CREATE INDEX document_chunks_hnsw ON document_chunks
-USING hnsw (embedding halfvec_cosine_ops) WITH (m = 16, ef_construction = 64);
+**Ingestion script** `scripts/ingest.py`:
+- [x] Full pipeline: parse → chunk → embed → store, with `DOCUMENT_REGISTRY` mapping filenames to doc metadata
+- [x] Supports `--file` for single file or `--dir` for all files in a directory
+- [x] Idempotent: `upsert_document` skips existing doc_key+version; `upsert_chunk` ON CONFLICT updates
+
+### Verification results (Phase 1 sign-off)
+
+```
+uv run ruff check src/averon/retrieval/ scripts/ingest.py   ✅  All checks passed
+uv run pytest tests/unit/ -v -m unit                        ✅  20 passed in 2.49s
 ```
 
-**5. Retrieval eval** — 15 hand-labeled queries, target Recall@5 ≥ 0.85
+**Still pending (needs live Neon DB):**
+- Run `uv run python scripts/migrate.py` to apply schema
+- Run `uv run python scripts/ingest.py` to embed and store docs
+- Create HNSW index after first data load (see migration comment)
+- Retrieval eval: 15 hand-labeled queries, target Recall@5 ≥ 0.85
 
 ---
 
-## Phases 2–10 — Upcoming
+## Phase 2 — LLM Gateway & Provider Fallback 🔜 NEXT
 
 | Phase | Key work |
 |---|---|

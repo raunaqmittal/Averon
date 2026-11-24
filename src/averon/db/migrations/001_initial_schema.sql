@@ -178,6 +178,10 @@ CREATE TABLE IF NOT EXISTS document_chunks (
 CREATE INDEX IF NOT EXISTS document_chunks_document_id_idx
     ON document_chunks (document_id, chunk_index);
 
+-- Unique constraint: one chunk per (document, position) — required for ON CONFLICT upsert
+CREATE UNIQUE INDEX IF NOT EXISTS document_chunks_doc_chunk_uniq
+    ON document_chunks (document_id, chunk_index);
+
 -- GIN index for full-text search (tsvector)
 CREATE INDEX IF NOT EXISTS document_chunks_fts_idx
     ON document_chunks USING GIN (fts);

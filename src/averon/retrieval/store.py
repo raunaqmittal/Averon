@@ -1,15 +1,221 @@
 """
 PostgreSQL hybrid search store.
-Fuses pgvector HNSW (cosine) + tsvector GIN (BM25) using SQL Reciprocal Rank Fusion.
-Implementation: Phase 1
 
-SQL RRF pattern used in hybrid_search():
-    SELECT ..., (1.0/(60+vector_rank) + 1.0/(60+text_rank)) AS rrf_score
-    FROM document_chunks
-    ORDER BY rrf_score DESC LIMIT top_k
+Fuses pgvector HNSW (cosine) + tsvector GIN (BM25) using SQL Reciprocal Rank Fusion.
+
+Two main operations:
+  upsert_chunk()   — Insert or update a document chunk with its embedding
+  hybrid_search()  — Query: returns top-k chunks ranked by RRF(vector, fulltext)
+
+RRF formula:  score = 1/(60 + vector_rank) + 1/(60 + text_rank)
+Higher score = more relevant.
 """
+
+from uuid import UUID
+
+from averon.db.pool import get_connection
+from averon.schemas.evidence import EvidenceChunk
 
 
 class HybridSearchStore:
-    """Phase 1 implementation pending."""
-    pass
+    """Stores document chunks and runs hybrid vector + full-text search."""
+
+    async def upsert_document(
+        self,
+        doc_key: str,
+        title: str,
+        doc_type: str,
+        version: str,
+        status: str,
+        effective_date: str | None,
+        source_hash: str,
+        file_path: str,
+    ) -> UUID:
+        """
+        Insert a knowledge document record. Returns the document UUID.
+        If a document with the same doc_key + version exists, return its ID.
+        """
+        async with get_connection() as conn:
+            row = await conn.fetchone(
+                """
+                SELECT id FROM knowledge_documents
+                WHERE doc_key = %s AND version = %s
+                """,
+                (doc_key, version),
+            )
+            if row:
+                return row[0]
+
+            row = await conn.fetchone(
+                """
+                INSERT INTO knowledge_documents
+                    (doc_key, title, doc_type, version, status,
+                     effective_date, source_hash, file_path)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (doc_key, title, doc_type, version, status, effective_date, source_hash, file_path),
+            )
+            await conn.commit()
+            return row[0]
+
+    async def upsert_chunk(
+        self,
+        document_id: UUID,
+        chunk_index: int,
+        content: str,
+        embedding: list[float],
+        section_heading: str | None = None,
+        page_num: int | None = None,
+        metadata: dict | None = None,
+    ) -> UUID:
+        """
+        Insert a chunk with its embedding.
+        If chunk_index already exists for the document, update it.
+        Returns the chunk UUID.
+        """
+        import json
+
+        # Format embedding as pgvector literal: '[0.1, 0.2, ...]'
+        embedding_str = "[" + ",".join(str(v) for v in embedding) + "]"
+        meta_json = json.dumps(metadata or {})
+
+        async with get_connection() as conn:
+            row = await conn.fetchone(
+                """
+                INSERT INTO document_chunks
+                    (document_id, chunk_index, section_heading,
+                     page_num, content, embedding, metadata)
+                VALUES (%s, %s, %s, %s, %s, %s::halfvec, %s::jsonb)
+                ON CONFLICT (document_id, chunk_index)
+                DO UPDATE SET
+                    content = EXCLUDED.content,
+                    embedding = EXCLUDED.embedding,
+                    section_heading = EXCLUDED.section_heading,
+                    metadata = EXCLUDED.metadata
+                RETURNING id
+                """,
+                (
+                    str(document_id),
+                    chunk_index,
+                    section_heading,
+                    page_num,
+                    content,
+                    embedding_str,
+                    meta_json,
+                ),
+            )
+            await conn.commit()
+            return row[0]
+
+    async def hybrid_search(
+        self,
+        query_text: str,
+        query_embedding: list[float],
+        top_k: int = 5,
+        status_filter: str | None = "ACTIVE",
+    ) -> list[EvidenceChunk]:
+        """
+        Run hybrid search: vector (cosine) + BM25 (tsvector), fused by RRF.
+
+        Args:
+            query_text: Raw query string (used for full-text search).
+            query_embedding: 768-dim query vector.
+            top_k: Number of results to return.
+            status_filter: Only return chunks from documents with this status.
+                           None = return from all statuses.
+
+        Returns:
+            List of EvidenceChunk sorted by RRF score descending.
+        """
+        embedding_str = "[" + ",".join(str(v) for v in query_embedding) + "]"
+
+        status_clause = ""
+        if status_filter:
+            status_clause = "AND kd.status = %s"
+
+        sql = f"""
+        WITH vector_ranked AS (
+            SELECT
+                dc.id,
+                ROW_NUMBER() OVER (
+                    ORDER BY dc.embedding <=> %s::halfvec
+                ) AS vector_rank
+            FROM document_chunks dc
+            JOIN knowledge_documents kd ON kd.id = dc.document_id
+            WHERE dc.embedding IS NOT NULL
+            {status_clause if status_filter else ""}
+        ),
+        text_ranked AS (
+            SELECT
+                dc.id,
+                ROW_NUMBER() OVER (
+                    ORDER BY ts_rank(dc.fts, plainto_tsquery('english', %s)) DESC
+                ) AS text_rank
+            FROM document_chunks dc
+            JOIN knowledge_documents kd ON kd.id = dc.document_id
+            WHERE dc.fts @@ plainto_tsquery('english', %s)
+            {status_clause if status_filter else ""}
+        ),
+        fused AS (
+            SELECT
+                COALESCE(vr.id, tr.id) AS id,
+                (1.0 / (60 + COALESCE(vr.vector_rank, 1000)))
+                + (1.0 / (60 + COALESCE(tr.text_rank, 1000))) AS rrf_score
+            FROM vector_ranked vr
+            FULL OUTER JOIN text_ranked tr ON tr.id = vr.id
+        )
+        SELECT
+            dc.id,
+            dc.document_id,
+            kd.doc_key,
+            kd.version,
+            kd.status,
+            dc.section_heading,
+            dc.page_num,
+            dc.content,
+            f.rrf_score
+        FROM fused f
+        JOIN document_chunks dc ON dc.id = f.id
+        JOIN knowledge_documents kd ON kd.id = dc.document_id
+        ORDER BY f.rrf_score DESC
+        LIMIT %s
+        """
+
+        # Adjust params: query_text appears twice in SQL (vector search and text search)
+        if status_filter:
+            sql_params = [
+                embedding_str,                   # vector CTE <=> operator
+                status_filter,                   # vector CTE status filter
+                query_text,                      # text CTE ts_rank
+                query_text,                      # text CTE @@ plainto_tsquery
+                status_filter,                   # text CTE status filter
+                top_k,
+            ]
+        else:
+            sql_params = [
+                embedding_str,
+                query_text,
+                query_text,
+                top_k,
+            ]
+
+        async with get_connection() as conn:
+            rows = await conn.fetch(sql, sql_params)
+
+        chunks = []
+        for row in rows:
+            chunks.append(
+                EvidenceChunk(
+                    chunk_id=row[0],
+                    document_id=row[1],
+                    doc_key=row[2],
+                    doc_version=row[3],
+                    doc_status=row[4],
+                    section_heading=row[5],
+                    page_num=row[6],
+                    content=row[7],
+                    rrf_score=float(row[8]),
+                )
+            )
+        return chunks
