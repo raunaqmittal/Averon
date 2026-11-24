@@ -1,16 +1,189 @@
 """
-LLM Gateway — routes calls through providers via LiteLLM.
-Groq (primary) → Gemini (verifier) → OpenRouter (fallback)
+LLM Gateway — routes all LLM calls through LiteLLM.
 
-Features:
-- Model aliases via settings.llm_tier_* (never hardcoded model names)
-- Automatic retry on 429/503 with exponential backoff
-- Structured JSON output via response_format
-- Token/cost accounting logged to Langfuse
-Implementation: Phase 2
+Provider chain:
+  - tier_fast / tier_reasoning → Groq (primary) → OpenRouter (fallback on 429/503)
+  - tier_verifier              → Gemini only (cross-family; never used as fallback)
+  - tier_guard                 → Groq only (prompt injection guard; not routed here)
+
+Design:
+  - All model names come from settings.llm_tier_* — never hardcoded here.
+  - Retries use exponential backoff: 1s → 2s → 4s.
+  - Fallback: reasoning model exhausts retries → retry once on fast model.
+    The verifier model (Gemini) is NEVER used as a fallback.
+  - Structured output: pass a Pydantic model class → get back a validated instance.
+  - Returns (result, prompt_tokens, completion_tokens) for token accounting.
+  - LangSmith tracing: wraps calls with @traceable when tracing is enabled.
+    Tracing is planned (Phase 8) — currently a no-op when langsmith_tracing=False.
 """
+
+import asyncio
+import json
+import logging
+
+from litellm import APIConnectionError, RateLimitError, ServiceUnavailableError, acompletion
+from pydantic import BaseModel
+
+from averon.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+# Errors that are transient and safe to retry
+_TRANSIENT_ERRORS = (RateLimitError, ServiceUnavailableError, APIConnectionError)
+# Backoff delays in seconds for each retry attempt (1s, 2s, 4s)
+_BACKOFF = [1, 2, 4]
+
+
+class GatewayError(Exception):
+    """Raised when all retries and fallbacks are exhausted."""
 
 
 class LLMGateway:
-    """Phase 2 implementation pending."""
-    pass
+    """
+    Provider-agnostic LLM client. Single entry point for all LLM calls.
+
+    Usage:
+        gateway = LLMGateway()
+        result, p_tok, c_tok = await gateway.complete(
+            model=settings.llm_tier_fast,
+            messages=[{"role": "user", "content": "Hello"}],
+        )
+        # With structured output:
+        extracted, p_tok, c_tok = await gateway.complete(
+            model=settings.llm_tier_reasoning,
+            messages=[...],
+            response_model=ExtractedRequest,
+        )
+    """
+
+    def __init__(self) -> None:
+        self._settings = get_settings()
+
+    async def complete(
+        self,
+        model: str,
+        messages: list[dict],
+        response_model: type[BaseModel] | None = None,
+        max_retries: int = 3,
+    ) -> tuple[BaseModel | str, int, int]:
+        """
+        Call an LLM and return the result with token counts.
+
+        Args:
+            model:          Model string from settings.llm_tier_*
+                            (e.g. "groq/llama-3.3-70b-versatile").
+            messages:       OpenAI-format message list [{"role": ..., "content": ...}].
+            response_model: Optional Pydantic class. If given, parses JSON → validated instance.
+            max_retries:    How many times to retry on transient errors before falling back.
+
+        Returns:
+            (result, prompt_tokens, completion_tokens)
+            result is a Pydantic instance if response_model is set, else a plain string.
+
+        Raises:
+            GatewayError: All retries and fallbacks exhausted.
+            ValidationError: LLM returned JSON that doesn't match response_model.
+        """
+        # Try the requested model with retries
+        result = await self._call_with_retry(model, messages, response_model, max_retries)
+        if result is not None:
+            return result
+
+        # Fallback: if the model is NOT the verifier (Gemini), try tier_fast once.
+        # We never fall back to the verifier — it is reserved for cross-family checking.
+        verifier = self._settings.llm_tier_verifier
+        fast = self._settings.llm_tier_fast
+
+        if model != verifier and model != fast:
+            logger.warning(
+                "Primary model exhausted retries, falling back to tier_fast",
+                extra={"primary_model": model, "fallback_model": fast},
+            )
+            result = await self._call_with_retry(fast, messages, response_model, max_retries=1)
+            if result is not None:
+                return result
+
+        raise GatewayError(
+            f"All retries exhausted for model '{model}'. "
+            "Check provider status or increase rate-limit quota."
+        )
+
+    async def _call_with_retry(
+        self,
+        model: str,
+        messages: list[dict],
+        response_model: type[BaseModel] | None,
+        max_retries: int,
+    ) -> tuple[BaseModel | str, int, int] | None:
+        """
+        Try calling the model up to max_retries times with exponential backoff.
+        Returns None if all attempts fail with transient errors.
+        Raises immediately on non-transient errors.
+        """
+        # Build LiteLLM kwargs
+        kwargs: dict = {"model": model, "messages": messages}
+        if response_model is not None:
+            kwargs["response_format"] = {"type": "json_object"}
+
+        for attempt in range(max_retries):
+            try:
+                response = await acompletion(**kwargs)
+                return self._parse_response(response, response_model, model)
+
+            except _TRANSIENT_ERRORS as exc:
+                wait = _BACKOFF[min(attempt, len(_BACKOFF) - 1)]
+                logger.warning(
+                    "Transient LLM error, retrying",
+                    extra={
+                        "model": model,
+                        "attempt": attempt + 1,
+                        "max_retries": max_retries,
+                        "wait_s": wait,
+                        "error": str(exc),
+                    },
+                )
+                if attempt < max_retries - 1:
+                    await asyncio.sleep(wait)
+
+        return None  # all attempts failed transiently
+
+    def _parse_response(
+        self,
+        response,  # litellm ModelResponse
+        response_model: type[BaseModel] | None,
+        model: str,
+    ) -> tuple[BaseModel | str, int, int]:
+        """Extract content and token counts from a LiteLLM response."""
+        # Token accounting
+        usage = response.usage or {}
+        prompt_tokens: int = getattr(usage, "prompt_tokens", 0) or 0
+        completion_tokens: int = getattr(usage, "completion_tokens", 0) or 0
+
+        # Actual model/provider that served the request (may differ after LiteLLM routing)
+        served_by = getattr(response, "model", model)
+        logger.info(
+            "LLM call completed",
+            extra={
+                "requested_model": model,
+                "served_by": served_by,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+            },
+        )
+
+        raw_content: str = response.choices[0].message.content or ""
+
+        if response_model is None:
+            return raw_content, prompt_tokens, completion_tokens
+
+        # Parse JSON → Pydantic (raises ValidationError on bad output)
+        try:
+            data = json.loads(raw_content)
+        except json.JSONDecodeError as exc:
+            raise GatewayError(
+                f"LLM returned non-JSON content when structured output was requested. "
+                f"Model: {served_by}. Content preview: {raw_content[:200]!r}"
+            ) from exc
+
+        parsed = response_model.model_validate(data)
+        return parsed, prompt_tokens, completion_tokens
