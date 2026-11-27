@@ -1,6 +1,6 @@
 # Averon — Implementation Progress
 
-> Last updated: 2026-11-25
+> Last updated: 2026-11-28
 
 ---
 
@@ -9,82 +9,43 @@
 ### What was done
 
 **Root config files:**
-- [x] `pyproject.toml` — uv project, requires-python=">=3.13", initial deps (LangSmith planned for Phase 8 to replace initial Langfuse setup)
+- [x] `pyproject.toml` — uv project, requires-python=">=3.13", deps: `google-genai>=0.8.0`, `langsmith>=0.2.0` (Langfuse removed)
 - [x] `.env.example` — full env var template
 - [x] `.gitignore` — comprehensive Python gitignore
-- [x] `CLAUDE.md` — AI assistant context + 10 critical design rules
+- [x] `CLAUDE.md` — AI assistant context + 11 critical design rules
 - [x] `Dockerfile` — multi-stage Python 3.13-slim + uv
 - [x] `docker-compose.yml` — pgvector:pg16 + API service
+- [x] `.github/workflows/ci.yml` — GitHub Actions CI (moved from `deploy/.github/` to repo root)
 
 **`src/averon/` package:**
-- [x] `config.py` — Pydantic Settings, all env vars, tier thresholds (500/5000), model aliases
-- [x] `logging_config.py` — JSON structured logging, `setup_logging()`, `get_logger()`
+- [x] `config.py` — Pydantic Settings, all env vars, tier thresholds (500/5000), model aliases, LangSmith fields, `cors_allowed_origins`
+- [x] `logging_config.py` — JSON structured logging
 - [x] `db/__init__.py`, `db/pool.py` — AsyncConnectionPool (psycopg3), `get_connection()` context manager
-- [x] `db/migrations/001_initial_schema.sql` — Full schema: users, workflow_runs, tool_invocations, approval_requests, audit_logs, knowledge_documents, document_chunks (halfvec(768) + tsvector), enterprise_budgets, enterprise_vendors, purchase_orders, evaluation_runs
+- [x] `db/migrations/001_initial_schema.sql` — 11 tables: users, workflow_runs, tool_invocations, approval_requests, audit_logs, knowledge_documents, document_chunks (halfvec(768) + tsvector), enterprise_budgets, enterprise_vendors, purchase_orders, evaluation_runs
 
 **`src/averon/api/`:**
-- [x] `main.py` — FastAPI app factory, lifespan (create_pool/close_pool), CORS, RFC 7807 error handler
+- [x] `main.py` — FastAPI app factory, lifespan, CORS (env-driven `cors_allowed_origins`), RFC 7807 error handler
 - [x] `middleware.py` — `verify_api_key()` Bearer auth dependency
 - [x] `dependencies.py` — `DBConn`, `AppSettings`, `AuthToken` type aliases
 - [x] `routes/health.py` — `GET /health` (liveness), `GET /ready` (readiness + DB check)
 - [x] `routes/workflows.py`, `routes/approvals.py`, `routes/documents.py` — empty placeholders registered
 
-**`src/averon/schemas/`:**
-- [x] `errors.py` — `APIError` + `ErrorCode` constants
-- [x] `request.py` — `WorkflowRequest`, `ExtractedRequest`, `IntentType`, `ComplexityLevel`
-- [x] `plan.py` — `ExecutionPlan`, `PlanStep`, `StepStatus`, `RiskTier`
-- [x] `evidence.py` — `EvidenceChunk`, `CRAGGrade`, `RetrievalResult`
-- [x] `approval.py` — `ApprovalRequest`, `ApprovalDecision`, `RiskTier`, `ApprovalStatus`
-- [x] `decision.py` — `ProcurementDecisionPacket`, `ERS`, `VerificationReport`, `WorkflowStatus`
-
-**`src/averon/llm/`:**
-- [x] `gateway.py` — stub `LLMGateway` class
-- [x] `prompts/intake.py`, `prompts/planner.py`, `prompts/verifier.py` — prompt template strings
-
-**`src/averon/retrieval/`:** `parser.py`, `chunker.py`, `embedder.py`, `store.py`, `crag.py` — stubs with design docs
-
-**`src/averon/tools/`:**
-- [x] `registry.py` — `ToolRiskTier` enum + stub
-- [x] `erp_db.py`, `fx_api.py`, `notifier.py` — stubs with design docs
-- [x] `math_engine.py` — **FULLY IMPLEMENTED** (compute_line_total, apply_fx_conversion, compute_grand_total, verify_budget_sufficiency — all Python Decimal)
-- [x] `fx_api.py` — SEEDED_FX_RATES dict (EUR 1.085, GBP 1.270, etc.)
-
-**`src/averon/planner/`:** `extractor.py`, `dag_planner.py` — stubs
-
-**`src/averon/verification/`:**
-- [x] `deterministic.py` — stub with working `verify_arithmetic()` using Decimal
-- [x] `grounding.py` — stub
-- [x] `reliability_score.py` — **FULLY IMPLEMENTED** (`calculate_ers()` with 5-component ERS formula)
-
-**`src/averon/approval/`:** `risk_engine.py` — `RiskAssessment` dataclass + stub `RiskEngine`; `approval_service.py` — stub
-
-**`src/averon/orchestration/`:** `state.py` — `WorkflowState` TypedDict; `nodes.py`, `graph.py` — documented stubs
-
-**`tests/unit/`:**
-- [x] `test_config.py` — 4 tests
-- [x] `test_ers.py` — 5 tests
-- [x] `test_health.py` — 2 tests
-- [x] `test_math_engine.py` — 9 tests
-- **Total: 20/20 passing ✅**
+**`src/averon/schemas/`:** All Pydantic v2 models — `errors.py`, `request.py`, `plan.py`, `evidence.py`, `approval.py`, `decision.py`
 
 **Other:**
-- [x] `scripts/migrate.py` — full async psycopg3 migration runner
-- [x] `scripts/ingest.py`, `scripts/seed_db.py` — placeholders
-- [x] `evals/run_eval.py`, `evals/ablations.py` — placeholders
-- [x] `deploy/.github/workflows/ci.yml` — GitHub Actions CI
-- [x] `frontend/README.md` — placeholder
-- [x] `data/policies/.gitkeep`, `data/seed/.gitkeep`
+- [x] `src/averon/tools/math_engine.py` — **FULLY IMPLEMENTED** (all arithmetic in Python Decimal)
+- [x] `src/averon/verification/reliability_score.py` — **FULLY IMPLEMENTED** (`calculate_ers()`)
+
+**`tests/unit/`:** `test_config.py` (4), `test_ers.py` (5), `test_health.py` (2), `test_math_engine.py` (9) — **20/20 passing**
 
 ### Verification results (Phase 0 sign-off)
 
 ```
-uv sync                    ✅  177 packages resolved
-uv run pytest tests/unit/  ✅  20 passed in 2.11s
-uv run ruff check src/ tests/  ✅  No errors (after auto-fix)
-GET /health                ✅  {"status":"ok","service":"Averon","version":"0.1.0"}
+uv sync                        ✅  177 packages resolved
+uv run pytest tests/unit/      ✅  20 passed in 2.11s
+uv run ruff check src/ tests/  ✅  All checks passed
+GET /health                    ✅  {"status":"ok","service":"Averon","version":"0.1.0"}
 ```
-
-**Known Windows dev issue:** psycopg3 AsyncConnectionPool requires `SelectorEventLoop` on Windows (Uvicorn default is `ProactorEventLoop`). Fixed in `main.py` with `if __name__ == "__main__"` block. No issue on Linux/Render production.
 
 ---
 
@@ -96,60 +57,224 @@ GET /health                ✅  {"status":"ok","service":"Averon","version":"0.1
 - [x] `procurement_policy_v2.1.md` — ACTIVE policy (Tier 0: ≤$500, Tier 1: ≤$5,000, Tier 2: >$5,000 or PII)
 - [x] `procurement_policy_v1.8.md` — SUPERSEDED (old Tier 1 threshold: $3,500) — triggers temporal conflict in Scenario 3
 - [x] `it_saas_checklist.md` — IT Security checklist for SaaS/PII purchases
-- [x] `preferred_vendors.csv` — 11 vendors (CDW Corp, Dell, MS, Google, AWS = PREFERRED; EuroMetric, Zoom, Slack, Adobe = APPROVED; ShadowAI Labs = UNAPPROVED)
+- [x] `preferred_vendors.csv` — 11 vendors (CDW Corp, Dell, MS, Google, AWS = PREFERRED; EuroMetric, Zoom, Slack, Adobe = APPROVED)
 - [x] `hardware_cap_schedule.md` — Per-category caps (Peripherals $500, Monitors $1,500, Laptops $3,000, etc.)
 
 **Retrieval pipeline** in `src/averon/retrieval/`:
-- [x] `parser.py` — `DocumentParser.parse()` dispatches on extension: .md (read), .pdf (pymupdf4llm), .docx (python-docx), .csv (DictReader → text table)
-- [x] `chunker.py` — `TextChunker.chunk()`: splits on ## headings first, then word-window (max 400 tokens ≈ 300 words, 50-token overlap), returns `Chunk` dataclasses with section_heading
-- [x] `embedder.py` — `GeminiEmbeddingProvider.embed()` async batching (100/batch) via `google-generativeai`. `FakeEmbeddingProvider` for unit tests (zero vectors, no API call)
-- [x] `store.py` — `HybridSearchStore`: `upsert_document()`, `upsert_chunk()` (ON CONFLICT upsert), `hybrid_search()` with SQL RRF fusion (vector + BM25)
-- [x] `crag.py` — `CRAGGrader.grade()`: LLM grades each chunk CORRECT/AMBIGUOUS/INCORRECT, then `_detect_temporal_conflict()` (regex-based, no LLM) flags v1.8 vs v2.1 threshold mismatch
+- [x] `parser.py` — `DocumentParser.parse()` dispatches on extension: .md, .pdf (pymupdf4llm), .docx (python-docx), .csv (DictReader → text table)
+- [x] `chunker.py` — `TextChunker.chunk()`: splits on ## headings, then word-window (max 400 tokens, 50 overlap)
+- [x] `embedder.py` — `GeminiEmbeddingProvider.embed()` async batching via **`google-genai` SDK** (`from google import genai`, `genai.Client`, `client.models.embed_content`). `FakeEmbeddingProvider` for unit tests.
+- [x] `store.py` — `HybridSearchStore`: upsert + SQL RRF hybrid search (pgvector HNSW + tsvector GIN). Fixed to use psycopg3 cursor API (`async with conn.cursor() as cur`). Static SQL constants (no f-strings).
+- [x] `crag.py` — `CRAGGrader.grade()`: LLM grades CORRECT/AMBIGUOUS/INCORRECT + regex temporal conflict detector
 
-**Migration update** in `src/averon/db/migrations/001_initial_schema.sql`:
-- [x] Added `UNIQUE INDEX document_chunks_doc_chunk_uniq (document_id, chunk_index)` — required for ON CONFLICT upsert in `store.py`
+**Migration:** Added `UNIQUE INDEX document_chunks_doc_chunk_uniq` for ON CONFLICT upsert in `store.py`.
 
-**Ingestion script** `scripts/ingest.py`:
-- [x] Full pipeline: parse → chunk → embed → store, with `DOCUMENT_REGISTRY` mapping filenames to doc metadata
-- [x] Supports `--file` for single file or `--dir` for all files in a directory
-- [x] Idempotent: `upsert_document` skips existing doc_key+version; `upsert_chunk` ON CONFLICT updates
+**`scripts/ingest.py`:** Full parse → chunk → embed → store pipeline, idempotent.
 
 ### Verification results (Phase 1 sign-off)
 
 ```
-uv run ruff check src/averon/retrieval/ scripts/ingest.py   ✅  All checks passed
-uv run pytest tests/unit/ -v -m unit                        ✅  20 passed in 2.49s
+uv run ruff check src/averon/retrieval/ scripts/ingest.py  ✅  All checks passed
+uv run pytest tests/unit/ -v -m unit                       ✅  20 passed
 ```
 
-**Still pending (needs live Neon DB):**
-- Run `uv run python scripts/migrate.py` to apply schema
-- Run `uv run python scripts/ingest.py` to embed and store docs
-- Create HNSW index after first data load (see migration comment)
-- Retrieval eval: 15 hand-labeled queries, target Recall@5 ≥ 0.85
+---
+
+## Phase 2 — LLM Gateway & Provider Fallback ✅ COMPLETE
+
+### What was done
+
+**`src/averon/llm/gateway.py`** — `LLMGateway` class (full implementation):
+- [x] `LLMGateway.complete()` — async call with LiteLLM `acompletion()`
+- [x] Exponential backoff retries: 1s → 2s → 4s on `RateLimitError`, `ServiceUnavailableError`, `APIConnectionError`
+- [x] Provider fallback: reasoning model exhausts retries → retry once on fast model. Verifier model (Gemini) is **never** used as a fallback.
+- [x] Structured output: pass a Pydantic `BaseModel` class → get back a validated instance (JSON mode + `model_validate_json`)
+- [x] Token accounting: returns `(result, prompt_tokens, completion_tokens)` tuple
+- [x] `GatewayError` custom exception — raised when all retries and fallbacks exhausted
+- [x] LangSmith tracing stub — `@traceable` wired when `langsmith_tracing=True` (Phase 8 activation)
+
+**`tests/unit/test_gateway.py`** — 8 unit tests (all LLM calls mocked):
+- Plain text success, structured output success, retry on transient then success
+- Fallback to fast after reasoning exhausted, verifier never as fallback
+- GatewayError when all exhausted, non-JSON raises GatewayError, token counts returned
+
+### Verification results (Phase 2 sign-off)
+
+```
+uv run pytest tests/unit/ -v -m unit  ✅  28 passed (8 new + 20 prior)
+uv run ruff check src/ tests/         ✅  All checks passed
+```
 
 ---
 
-## Phase 2 — LLM Gateway & Provider Fallback 🔜 NEXT
+## Phase 3 — Tool Registry & External Integrations ✅ COMPLETE
 
-| Phase | Key work |
+### What was done
+
+**`src/averon/tools/erp_db.py`** — `ERPDatabaseTools` class:
+- [x] `lookup_vendor(vendor_name)` → `VendorRecord` dataclass (or `None` if not found)
+- [x] `check_budget(cost_center)` → `BudgetRecord` dataclass with `available_usd` computed
+- [x] `create_purchase_order(...)` — idempotent via `UNIQUE(idempotency_key)`; returns existing PO number if already exists
+- [x] All SQL uses psycopg3 cursor API (`async with conn.cursor() as cur`), parameterized `%s` queries, no f-strings
+
+**`src/averon/tools/fx_api.py`** — `FXAPIClient` class:
+- [x] `get_rate(from_currency, to_currency)` — tries live exchangerate.host API first
+- [x] Falls back to `SEEDED_FX_RATES` dict on API error; sets `degraded=True` in result
+- [x] Same-currency (USD→USD) returns 1.0, no API call
+- [x] Raises `FXRateError` for unknown pairs with no seeded fallback
+
+**`src/averon/tools/registry.py`** — `ToolRegistry` class:
+- [x] `TOOL_CATALOG` — 5 tools: `lookup_vendor`, `check_budget`, `fetch_fx_rate`, `compute_total`, `create_purchase_order`
+- [x] `catalog()` → list of `{name, description}` dicts (injected into planner prompt)
+- [x] `is_mutating(name)` → `True` only for `create_purchase_order`
+- [x] `call(name, **kwargs)` → `{"ok": bool, "data": ..., "degraded": bool}` dispatcher
+
+**`scripts/seed_db.py`** — Seed demo ERP data:
+- [x] 6 vendors: CDW Corp (PREFERRED), EuroMetric Software GmbH (APPROVED), Dell Technologies (PREFERRED), Microsoft Corporation (PREFERRED), Amazon Web Services (APPROVED), ShadowTech Industries (BLACKLISTED)
+- [x] 6 budget cost centers: IT-HARDWARE ($28,000 available), SAAS-EU ($15,000 available), RESEARCH-AI ($50 available — intentionally tight), MARKETING, OPERATIONS, LEGAL
+- [x] Idempotent: `ON CONFLICT DO UPDATE` — safe to re-run
+- [x] **Verified live against Neon** (`ep-purple-lake-biwy7rq2.c-5.ap-southeast-1.aws.neon.tech`)
+
+**Neon DB setup (live):**
+- [x] Project: `gentle-pine-80854891`, org: `org-falling-recipe-60784980`, branch: `production`
+- [x] pgvector 0.8.7, uuid-ossp 1.1, 11 tables applied via `scripts/migrate.py`
+- [x] `.env` contains `NEON_DATABASE_URL` (direct) + `NEON_POOL_URL` (pooler, channel_binding=require)
+
+**`tests/unit/test_tools.py`** — 13 unit tests (all DB calls mocked with AsyncMock):
+- `test_lookup_vendor_found`, `test_lookup_vendor_not_found`
+- `test_check_budget_available_usd`, `test_create_purchase_order_new`, `test_create_purchase_order_idempotent`
+- `test_fx_same_currency`, `test_fx_live_rate_success`, `test_fx_fallback_on_api_error`, `test_fx_unknown_pair_raises`
+- `test_registry_catalog_contains_all_tools`, `test_registry_is_mutating`, `test_registry_call_compute_total`, `test_registry_call_unknown_tool`
+
+### Verification results (Phase 3 sign-off)
+
+```
+uv run python scripts/seed_db.py      ✅  6 vendors seeded OK, 6 budget records seeded OK
+uv run pytest tests/unit/ -v -m unit  ✅  41 passed (13 new + 28 prior)
+uv run ruff check src/ tests/         ✅  All checks passed
+```
+
+**Three demo scenarios reproducible:**
+- Scenario 1: `vendor='CDW Corp'`, `cost_center='IT-HARDWARE'` — $28,000 available, vendor PREFERRED
+- Scenario 2: `vendor='EuroMetric Software GmbH'`, `cost_center='SAAS-EU'` — $15,000 available, DPA on file
+- Scenario 3: `vendor='ShadowAI Labs'` — not in registry → lookup fails → Tier 2 risk
+
+---
+
+## Phase 4 — Planner & Intent Extractor ✅ COMPLETE
+
+### What was done
+
+**`src/averon/planner/extractor.py`** — `IntentExtractor` class:
+- [x] `extract(request: WorkflowRequest) → ExtractedRequest`
+- [x] Calls `tier_fast` LLM via `LLMGateway.complete()` with `response_model=ExtractedRequest`
+- [x] Prepends `[Department: X]` to user message when `request.department` is set
+- [x] Post-extraction mandatory-field enforcement: checks `vendor_name`, `quantity`, `unit_price`, `cost_center`; appends missing ones to `missing_fields` and generates `clarification_questions` without duplicating what the LLM already flagged
+
+**`src/averon/planner/dag_planner.py`** — `DAGPlanner` class:
+- [x] `plan(request: ExtractedRequest) → ExecutionPlan`
+- [x] Calls `tier_reasoning` LLM via `LLMGateway.complete()` with `response_model=ExecutionPlan`
+- [x] Injects full tool catalog into user message (`TOOL CATALOG:` block + `PURCHASE REQUEST:` JSON)
+- [x] Resets all step statuses to `PENDING` after LLM response
+- [x] `_validate()` enforces:
+  - Max 8 steps (raises `PlannerError`)
+  - All `tool_name` values must exist in `ToolRegistry.catalog()` (raises `PlannerError`)
+  - All `depends_on` IDs must reference real step IDs (raises `PlannerError`)
+  - READ_ONLY steps must all precede MUTATING steps (raises `PlannerError`)
+- [x] `PlannerError` custom exception exported from module
+
+**`tests/unit/test_planner.py`** — 12 unit tests (all LLM calls mocked):
+
+*IntentExtractor (5 tests):*
+- Happy path: all fields present, no missing_fields
+- Missing fields auto-populated when LLM omits mandatory fields
+- Partial missing fields — no double-add when LLM already flagged them
+- Department prepended in user message
+- Always uses `tier_fast` model
+
+*DAGPlanner (7 tests):*
+- Happy path: valid plan returned, `total_steps` set, statuses reset to PENDING
+- Always uses `tier_reasoning` model
+- Tool catalog present in user message
+- Rejects unknown tool name → `PlannerError`
+- Rejects bad `depends_on` reference → `PlannerError`
+- Rejects plan with >8 steps → `PlannerError`
+- Rejects READ_ONLY step after MUTATING step → `PlannerError`
+
+### Verification results (Phase 4 sign-off)
+
+```
+uv run pytest tests/unit/ -v -m unit  ✅  53 passed (12 new + 41 prior)
+uv run ruff check src/ tests/         ✅  All checks passed
+```
+
+---
+
+## Phase 5 — LangGraph Orchestration ← CURRENT
+
+### What to implement
+
+**`src/averon/orchestration/state.py`** — `WorkflowState` TypedDict:
+- All shared workflow state: `request_id`, `request`, `extracted`, `plan`, `tool_results`, `retrieval_result`, `verification_report`, `risk_assessment`, `approval_decision`, `final_packet`, `error`, `replan_count`
+
+**`src/averon/orchestration/nodes.py`** — LangGraph node functions:
+- `intake_node` — calls `IntentExtractor.extract()`, validates mandatory fields
+- `planner_node` — calls `DAGPlanner.plan()`, handles `PlannerError` with replanning
+- `executor_node` — dispatches plan steps via `ToolRegistry.call()`, runs independent READ_ONLY steps concurrently via `asyncio.gather`
+- `retrieval_node` — calls `HybridSearchStore.hybrid_search()` + `CRAGGrader.grade()`
+- `risk_node` — calls `RiskEngine.assess()` (pure Python — never LLM)
+- `post_approval_node` — runs after `interrupt()` resume; executes MUTATING tools only here
+- `synthesize_node` — assembles `ProcurementDecisionPacket` with citations, ERS, trace
+
+**`src/averon/orchestration/graph.py`** — `StateGraph` assembly:
+- Nodes wired with conditional edges (`risk_node` → auto-approve Tier 0, or `interrupt()` for Tier 1/2)
+- `AsyncPostgresSaver` for durable checkpoints (uses `NEON_POOL_URL`)
+- Compile with `interrupt_before=["post_approval_node"]`
+
+**Rule:** Only `orchestration/` imports `langgraph` — no other module may import it.
+
+### Tests to write
+
+**`tests/unit/test_orchestration.py`** — target ~10 tests:
+- Each node function tested in isolation (mocked dependencies)
+- Conditional edge routing: Tier 0 → auto-approve, Tier 1/2 → interrupt
+- `executor_node` concurrent dispatch (verify `asyncio.gather` called for independent steps)
+- Full graph smoke test with mocked LLM + mocked DB
+
+---
+
+## Known Issues / Carry-Forward
+
+| ID | Issue | Priority |
+|---|---|---|
+| A4 | ERS `S_det=0` only soft-penalises; needs hard-block in `RiskEngine` | Phase 6 |
+| A6 | `budget_guide.md` missing from `data/policies/` | Low |
+| — | `src/exceptions.py`, `src/logger.py` — 0-byte leftovers from old structure | Low — delete manually |
+| — | `src/components/`, `src/configs/`, `src/pipelines/` — empty leftover dirs | Low — delete manually |
+
+---
+
+## Windows Dev Notes
+
+- **psycopg3 async on Windows:** Requires `SelectorEventLoop` (not default `ProactorEventLoop`). All `scripts/*.py` use the pattern:
+  ```python
+  loop = asyncio.SelectorEventLoop(selectors.SelectSelector())
+  asyncio.set_event_loop(loop)
+  loop.run_until_complete(coroutine())
+  loop.close()
+  ```
+- **PowerShell:** Cannot use `&&` to chain commands — use `;`. Never use inline `-c` for multi-line Python; write to a `.py` file and run via `uv run python scripts/file.py`.
+- **psycopg3 cursor API:** `executemany` is a cursor method, not a connection method. Always use `async with conn.cursor() as cur: await cur.executemany(...)`.
+
+---
+
+## Test Count History
+
+| After Phase | Tests |
 |---|---|
-| 2 | LLM gateway (LiteLLM unified routing, retry/backoff, structured output, token accounting) |
-| 3 | Tool registry, ERP DB tools (lookup_vendor, check_budget, create_purchase_order), FX API client |
-| 4 | IntentExtractor (tier_fast), DAGPlanner (tier_reasoning), cycle detection, validation |
-| 5 | Full LangGraph StateGraph: nodes, conditional edges, interrupt(), AsyncPostgresSaver |
-| 6 | DeterministicVerifier, GroundingVerifier (Gemini), RiskEngine, ApprovalService, API routes |
-| 7 | React + Vite frontend, Cloudflare Pages deployment |
-| 8 | ProcureBench-35 eval suite, LangSmith tracing & evaluation integration [PLANNED], 2 ablation experiments |
-| 9 | Render deployment, Dockerfile tuning, production env config |
-| 10 | Demo polish, README, project report |
-
----
-
-## Known Issues / Architecture Notes
-
-- **LangGraph vs. LangSmith separation:** LangGraph is the active in-process agent execution framework (state, nodes, edges, HITL interrupts, Postgres checkpoints). LangSmith is the planned observability, span tracing, and evaluation platform (scheduled for Phase 8). LangSmith is currently planned, not yet implemented.
-- **Google SDK recommendation:** Google officially deprecated `google-generativeai` in favor of the new unified `google-genai` SDK (`from google import genai`). When dependencies are updated, `google-genai` should replace `google-generativeai`.
-- `src/exceptions.py` and `src/logger.py` (0 bytes, leftover from old structure) — superseded by `src/averon/schemas/errors.py` and `src/averon/logging_config.py`. Can be deleted manually.
-- `src/components/`, `src/configs/`, `src/pipelines/` — empty leftover directories from old structure. Can be deleted.
-- Neon DB not provisioned yet — need to set `NEON_DATABASE_URL` and run `scripts/migrate.py` to test live RAG store.
-- API keys not set in `.env` yet — need `GROQ_API_KEY` and `GEMINI_API_KEY` before Phase 2 live calls.
+| Phase 0 | 20 |
+| Phase 1 | 20 (no new unit tests) |
+| Phase 2 | 28 (+8 gateway tests) |
+| Phase 3 | 41 (+13 tool tests) |
+| Phase 4 | **53** (+12 planner tests) |
+| Phase 5 target | ~63 (+10 orchestration tests) |

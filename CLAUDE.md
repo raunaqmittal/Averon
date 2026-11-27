@@ -101,9 +101,9 @@ An employee submits a natural-language purchase request. The agent:
 |---|---|---|
 | 0 | Environment & repository setup | ✅ COMPLETE |
 | 1 | Enterprise knowledge documents & RAG pipeline | ✅ COMPLETE |
-| 2 | LLM gateway & provider fallback chain | ← **CURRENT** |
-| 3 | Tool registry & external integrations | ⬜ |
-| 4 | Planner & intent extractor | ⬜ |
+| 2 | LLM gateway & provider fallback chain | ✅ COMPLETE |
+| 3 | Tool registry & external integrations | ✅ COMPLETE |
+| 4 | Planner & intent extractor | ← **CURRENT** |
 | 5 | LangGraph orchestration (full workflow) | ⬜ |
 | 6 | Verification, risk engine & security | ⬜ |
 | 7 | React frontend (Cloudflare Pages) | ⬜ |
@@ -129,12 +129,16 @@ An employee submits a natural-language purchase request. The agent:
 - **Migration** — added `UNIQUE INDEX document_chunks_doc_chunk_uniq` for ON CONFLICT upsert
 - Ruff ✅ · 20/20 unit tests ✅
 
-### Phase 2 — What To Do Next 🔜
-Implement `src/averon/llm/gateway.py` — the LiteLLM routing layer:
-1. `LLMGateway.complete()` — async call with retry/backoff (Groq → OpenRouter fallback)
-2. Structured output support (Pydantic model → JSON mode)
-3. Token accounting (track usage per workflow)
-4. Provider failover: if Groq rate-limits, automatically retry on OpenRouter
+### Phase 2 — What's Done ✅
+- `src/averon/llm/gateway.py` — `LLMGateway.complete()` with LiteLLM routing, retry/backoff, structured output, token accounting, provider fallback guard (`GatewayError` custom exception)
+- 8 unit tests in `tests/unit/test_gateway.py` — all pass
+
+### Phase 3 — What's Done ✅
+- `src/averon/tools/erp_db.py` — `ERPDatabaseTools`: `lookup_vendor()`, `check_budget()`, `create_purchase_order()` (idempotent)
+- `src/averon/tools/fx_api.py` — `FXAPIClient.get_rate()` with live API + seeded fallback + `degraded` flag
+- `src/averon/tools/registry.py` — `TOOL_CATALOG` (5 tools), `ToolRegistry.call()` dispatcher
+- `scripts/seed_db.py` — 6 vendors + 6 budgets seeded to live Neon; all 3 demo scenarios reproducible
+- 13 unit tests in `tests/unit/test_tools.py` — all pass
 
 ## Common Commands
 ```bash

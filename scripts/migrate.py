@@ -62,7 +62,15 @@ def main() -> None:
     print(f"Averon — Database Migration Runner")
     print(f"Target: {display_url}\n")
 
-    asyncio.run(run_migrations(url))
+    # Windows: psycopg3 async requires SelectorEventLoop (not the default ProactorEventLoop)
+    if sys.platform == "win32":
+        import selectors
+        loop = asyncio.SelectorEventLoop(selectors.SelectSelector())
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(run_migrations(url))
+        loop.close()
+    else:
+        asyncio.run(run_migrations(url))
 
 
 if __name__ == "__main__":

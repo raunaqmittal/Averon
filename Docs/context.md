@@ -41,7 +41,7 @@ It is vital to keep **LangGraph** and **LangSmith** conceptually and functionall
 ## Google GenAI SDK Verification Note
 - **Modern Recommended SDK:** `google-genai` (the official Google Gen AI SDK, using `from google import genai`), unified across Gemini Developer API and Vertex AI.
 - **Legacy SDK:** `google-generativeai` is officially deprecated by Google.
-- *Architecture Note:* Early prototype retrieval stubs reference `google.generativeai`; production migration will target the official `google-genai` SDK.
+- *Architecture Note:* `google-genai` is already the active SDK — `embedder.py` uses `from google import genai` with `genai.Client` and `client.models.embed_content`. Migration from deprecated `google-generativeai` is complete.
 
 ---
 
@@ -108,14 +108,14 @@ Incedo Project/
 │       ├── nodes.py         ← LangGraph node adapters
 │       └── graph.py         ← StateGraph assembly + compile
 ├── tests/
-│   ├── unit/                ← Pure Python, no external services (20 passing ✅)
+│   ├── unit/                ← Pure Python, no external services (53 passing ✅)
 │   ├── integration/         ← Requires live Postgres
 │   ├── workflow/            ← Full LangGraph tests (mocked LLM)
 │   └── fault_injection/     ← Fault injection tests
 ├── scripts/
 │   ├── migrate.py           ← Run SQL migrations against Neon DB
 │   ├── ingest.py            ← Parse + embed + store policy docs (Phase 1)
-│   └── seed_db.py           ← Seed demo ERP data (Phase 2)
+│   └── seed_db.py           ← Seed demo ERP data (Phase 3 — 6 vendors + 6 budgets live)
 ├── data/
 │   ├── policies/            ← 4–6 enterprise policy documents (Phase 1)
 │   └── seed/                ← Mock ERP seed data JSONs (Phase 2)
@@ -299,10 +299,10 @@ ERS = 0.25·S_ret + 0.25·S_tool + 0.20·S_det + 0.20·S_ground + 0.10·S_schema
 |---|---|---|
 | 0 | Environment & repository setup | ✅ **COMPLETE** |
 | 1 | Knowledge documents & RAG retrieval pipeline | ✅ **COMPLETE** |
-| 2 | LLM gateway & provider fallback chain (LiteLLM) | ← **CURRENT** |
-| 3 | Tool registry & external integrations | ⬜ |
-| 4 | Planner & intent extractor | ⬜ |
-| 5 | LangGraph orchestration (full stateful workflow) | ⬜ |
+| 2 | LLM gateway & provider fallback chain (LiteLLM) | ✅ **COMPLETE** |
+| 3 | Tool registry & external integrations | ✅ **COMPLETE** |
+| 4 | Planner & intent extractor | ✅ **COMPLETE** |
+| 5 | LangGraph orchestration (full stateful workflow) | ← **CURRENT** |
 | 6 | Verification, risk engine & security | ⬜ |
 | 7 | React frontend (Cloudflare Pages) | ⬜ |
 | 8 | LangSmith observability, ProcureBench-35 eval suite & CI | ⬜ (Planned) |
