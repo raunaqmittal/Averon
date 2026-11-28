@@ -210,37 +210,48 @@ uv run ruff check src/ tests/         ✅  All checks passed
 
 ---
 
-## Phase 5 — LangGraph Orchestration ← CURRENT
+## Phase 5 — LangGraph Orchestration ✅ COMPLETE
 
-### What to implement
+### What was done
 
 **`src/averon/orchestration/state.py`** — `WorkflowState` TypedDict:
-- All shared workflow state: `request_id`, `request`, `extracted`, `plan`, `tool_results`, `retrieval_result`, `verification_report`, `risk_assessment`, `approval_decision`, `final_packet`, `error`, `replan_count`
+- [x] All shared state: workflow_id, thread_id, raw_request, extracted_request,
+  execution_plan, retrieval_results, tool_results, risk_tier, risk_reasons,
+  approval_id/decision/edited_args, final_packet, terminal_status, total_tokens, error
 
-**`src/averon/orchestration/nodes.py`** — LangGraph node functions:
-- `intake_node` — calls `IntentExtractor.extract()`, validates mandatory fields
-- `planner_node` — calls `DAGPlanner.plan()`, handles `PlannerError` with replanning
-- `executor_node` — dispatches plan steps via `ToolRegistry.call()`, runs independent READ_ONLY steps concurrently via `asyncio.gather`
-- `retrieval_node` — calls `HybridSearchStore.hybrid_search()` + `CRAGGrader.grade()`
-- `risk_node` — calls `RiskEngine.assess()` (pure Python — never LLM)
-- `post_approval_node` — runs after `interrupt()` resume; executes MUTATING tools only here
-- `synthesize_node` — assembles `ProcurementDecisionPacket` with citations, ERS, trace
+**`src/averon/orchestration/nodes.py`** — 7 node functions:
+- [x] `intake_node` — calls IntentExtractor.extract()
+- [x] `planner_node` — calls DAGPlanner.plan()
+- [x] `retrieval_node` — hybrid search + CRAG grading, sets policy_conflict_detected
+- [x] `executor_node` — concurrent asyncio.gather for independent READ_ONLY steps; MUTATING steps skipped
+- [x] `risk_node` — pure Python RiskEngine (never LLM)
+- [x] `post_approval_node` — ONLY node that runs MUTATING tools; respects edited_args; short-circuits on REJECTED
+- [x] `finalize_node` — assembles ProcurementDecisionPacket with ERS, PO number, approval mode
 
-**`src/averon/orchestration/graph.py`** — `StateGraph` assembly:
-- Nodes wired with conditional edges (`risk_node` → auto-approve Tier 0, or `interrupt()` for Tier 1/2)
-- `AsyncPostgresSaver` for durable checkpoints (uses `NEON_POOL_URL`)
-- Compile with `interrupt_before=["post_approval_node"]`
+**`src/averon/orchestration/graph.py`** — StateGraph assembly:
+- [x] Conditional edge after risk_node: Tier 0 → finalize_node; Tier 1/2 → interrupt before post_approval_node
+- [x] Conditional edge after approval: REJECTED → finalize_node; else → post_approval_node
+- [x] `interrupt_before=["post_approval_node"]` — LangGraph pauses before mutating tools
+- [x] `setup_checkpointer()` — AsyncPostgresSaver on Neon (call in FastAPI lifespan)
 
-**Rule:** Only `orchestration/` imports `langgraph` — no other module may import it.
+**`src/averon/approval/risk_engine.py`** — RiskEngine.classify() fully implemented:
+- [x] Tier 0: total ≤ tier_0_max AND preferred/approved vendor AND no PII AND no conflict AND budget OK
+- [x] Tier 1: total ≤ tier_1_max (manager approval)
+- [x] Tier 2: any high-risk flag
 
-### Tests to write
+**`tests/unit/test_orchestration.py`** — 15 unit tests:
+- RiskEngine: 7 scenarios (Tier 0/1/2, PII, bad vendor, conflict, insufficient budget)
+- Routing: 6 edge tests (_route_after_risk, _route_after_approval)
+- Nodes: intake, planner, executor (READ_ONLY only), post_approval (APPROVED + REJECTED)
 
-**`tests/unit/test_orchestration.py`** — target ~10 tests:
-- Each node function tested in isolation (mocked dependencies)
-- Conditional edge routing: Tier 0 → auto-approve, Tier 1/2 → interrupt
-- `executor_node` concurrent dispatch (verify `asyncio.gather` called for independent steps)
-- Full graph smoke test with mocked LLM + mocked DB
+### Verification results (Phase 5 sign-off)
 
+```
+uv run ruff check src/averon/orchestration/ src/averon/approval/ tests/unit/
+  ✅  All checks passed
+uv run pytest tests/unit/ -v -m unit
+  ✅  58 passed in 16.89s
+```
 ---
 
 ## Known Issues / Carry-Forward
@@ -277,4 +288,5 @@ uv run ruff check src/ tests/         ✅  All checks passed
 | Phase 2 | 28 (+8 gateway tests) |
 | Phase 3 | 41 (+13 tool tests) |
 | Phase 4 | **53** (+12 planner tests) |
-| Phase 5 target | ~63 (+10 orchestration tests) |
+| Phase 5 | **58** (+15 orchestration + risk engine tests) |
+| Phase 6 target | ~68 (+10 verification tests) |

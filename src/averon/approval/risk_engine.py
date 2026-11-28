@@ -1,14 +1,11 @@
 """
-Server-side risk policy engine.
+Server-side risk policy engine — Phase 5.
 Classifies procurement actions into Tier 0 / 1 / 2 using pure Python rules.
 The LLM NEVER determines the risk tier.
 
-Tier 0 (auto-approve):   total ≤ $500 AND preferred vendor AND no PII
-Tier 1 (manager approval): total ≤ $5,000 AND no PII AND no policy conflict
-Tier 2 (finance approval): anything else (high value, PII, bad vendor, conflict)
-
-Thresholds come from settings (tier_0_max_usd, tier_1_max_usd).
-Implementation: Phase 6
+Tier 0 (auto-approve):    total ≤ tier_0_max AND preferred vendor AND no PII AND no conflict
+Tier 1 (manager):         total ≤ tier_1_max AND no PII AND no conflict
+Tier 2 (finance/admin):   anything else (high value, PII, bad vendor, conflict)
 """
 
 from dataclasses import dataclass, field
@@ -24,7 +21,7 @@ class RiskAssessment:
 
 
 class RiskEngine:
-    """Phase 6 implementation pending."""
+    """Pure Python risk classifier — no LLM, no DB calls."""
 
     def classify(
         self,
@@ -36,5 +33,37 @@ class RiskEngine:
         tier_0_max: float = 500.0,
         tier_1_max: float = 5000.0,
     ) -> RiskAssessment:
-        """Classify risk tier from verified data. No LLM involved."""
-        raise NotImplementedError("Phase 6")
+        """Return RiskAssessment with tier and human-readable reasons."""
+        reasons: list[str] = []
+
+        # Collect risk flags
+        if not budget_sufficient:
+            reasons.append("Insufficient budget")
+        if handles_pii:
+            reasons.append("Request handles PII data")
+        if policy_conflict_detected:
+            reasons.append("Active vs superseded policy conflict detected")
+        if vendor_status not in ("PREFERRED", "APPROVED"):
+            reasons.append(f"Vendor status is {vendor_status!r} (not preferred/approved)")
+        if total_usd > tier_1_max:
+            reasons.append(f"Total ${total_usd:,.2f} exceeds Tier 1 limit ${tier_1_max:,.0f}")
+        elif total_usd > tier_0_max:
+            reasons.append(f"Total ${total_usd:,.2f} exceeds Tier 0 limit ${tier_0_max:,.0f}")
+
+        # Tier 2: any high-risk flag
+        tier2_flags = [
+            not budget_sufficient,
+            handles_pii,
+            policy_conflict_detected,
+            vendor_status not in ("PREFERRED", "APPROVED"),
+            total_usd > tier_1_max,
+        ]
+        if any(tier2_flags):
+            return RiskAssessment(tier=RiskTier.TIER_2, reasons=reasons, required_role="FINANCE")
+
+        # Tier 1: total between tier_0_max and tier_1_max
+        if total_usd > tier_0_max:
+            return RiskAssessment(tier=RiskTier.TIER_1, reasons=reasons, required_role="MANAGER")
+
+        # Tier 0: preferred vendor, low value, no flags
+        return RiskAssessment(tier=RiskTier.TIER_0, reasons=[], required_role=None)

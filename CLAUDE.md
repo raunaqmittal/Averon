@@ -103,8 +103,9 @@ An employee submits a natural-language purchase request. The agent:
 | 1 | Enterprise knowledge documents & RAG pipeline | ✅ COMPLETE |
 | 2 | LLM gateway & provider fallback chain | ✅ COMPLETE |
 | 3 | Tool registry & external integrations | ✅ COMPLETE |
-| 4 | Planner & intent extractor | ← **CURRENT** |
-| 5 | LangGraph orchestration (full workflow) | ⬜ |
+| 4 | Planner & intent extractor | ✅ COMPLETE |
+| 5 | LangGraph orchestration (full workflow) | ✅ COMPLETE |
+| 6 | Verification, risk engine & security | ← **CURRENT** |
 | 6 | Verification, risk engine & security | ⬜ |
 | 7 | React frontend (Cloudflare Pages) | ⬜ |
 | 8 | Evaluation, observability & CI | ⬜ |

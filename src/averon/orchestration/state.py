@@ -1,11 +1,8 @@
 """
-LangGraph WorkflowState — Phase 5 implementation.
+LangGraph WorkflowState — Phase 5.
 
-The TypedDict state is the single shared mutable context passed between
-all graph nodes. Every field that a node reads or writes must be declared here.
-
-Using TypedDict (not Pydantic) because LangGraph requires TypedDict for state.
-Pydantic schemas are used for the domain objects stored within the state.
+TypedDict shared across every graph node.
+Pydantic objects are stored as dicts (model_dump) so LangGraph can checkpoint them.
 """
 
 from __future__ import annotations
@@ -16,46 +13,42 @@ from typing_extensions import TypedDict
 
 
 class WorkflowState(TypedDict):
-    """Phase 5 implementation pending — fields defined here as documentation."""
-
     # Identity
     workflow_id: str
     thread_id: str
     user_id: str | None
 
-    # Input
+    # Raw input
     raw_request: str
-    attachment_text: str | None   # Parsed PDF/CSV content
+    department: str | None
 
-    # Extraction (Phase 4)
-    extracted_request: dict | None   # ExtractedRequest serialized
+    # Extraction — ExtractedRequest serialized to dict
+    extracted_request: dict | None
 
-    # Planning (Phase 4)
-    execution_plan: dict | None      # ExecutionPlan serialized
+    # Planning — ExecutionPlan serialized to dict
+    execution_plan: dict | None
 
-    # Retrieval (Phase 1)
-    retrieval_results: list[dict]    # list[RetrievalResult serialized]
+    # Retrieval — list of RetrievalResult dicts
+    retrieval_results: list[dict]
     policy_conflict_detected: bool
 
-    # Tool results (Phase 3)
-    tool_results: dict[str, Any]     # step_id → ToolResult
+    # Tool results — step_id → {"ok": bool, "data": ..., "degraded": bool}
+    tool_results: dict[str, Any]
 
-    # Verification (Phase 6)
-    verification_report: dict | None  # VerificationReport serialized
-    revision_count: int               # Max 1 revision loop
-
-    # Risk & approval (Phase 6)
-    risk_tier: str | None
+    # Risk (computed by risk_node, pure Python — never LLM)
+    risk_tier: str | None      # "TIER_0" | "TIER_1" | "TIER_2"
     risk_reasons: list[str]
-    approval_id: str | None           # Set when interrupt() is called
-    approval_decision: str | None     # 'APPROVED', 'EDITED', 'REJECTED'
-    edited_args: dict | None          # Reviewer's modified tool args
 
-    # Output (Phase 5)
-    final_packet: dict | None         # ProcurementDecisionPacket serialized
-    terminal_status: str | None
+    # HITL — set when interrupt() fires, populated on resume
+    approval_id: str | None
+    approval_decision: str | None   # "APPROVED" | "EDITED" | "REJECTED"
+    edited_args: dict | None        # Reviewer's modified args (EDITED only)
+    reviewer_note: str | None
+
+    # Final output — ProcurementDecisionPacket serialized to dict
+    final_packet: dict | None
+    terminal_status: str | None     # WorkflowStatus value
 
     # Telemetry
     total_tokens: int
-    estimated_cost_usd: float
-    langfuse_trace_id: str | None
+    error: str | None

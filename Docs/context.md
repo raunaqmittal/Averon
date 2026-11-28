@@ -302,8 +302,9 @@ ERS = 0.25·S_ret + 0.25·S_tool + 0.20·S_det + 0.20·S_ground + 0.10·S_schema
 | 2 | LLM gateway & provider fallback chain (LiteLLM) | ✅ **COMPLETE** |
 | 3 | Tool registry & external integrations | ✅ **COMPLETE** |
 | 4 | Planner & intent extractor | ✅ **COMPLETE** |
-| 5 | LangGraph orchestration (full stateful workflow) | ← **CURRENT** |
-| 6 | Verification, risk engine & security | ⬜ |
+| 5 | LangGraph orchestration (full stateful workflow) | ✅ **COMPLETE** |
+| 6 | Verification, risk engine & security | ← **CURRENT** |
+| 6 | Verification, risk engine & security | ← **CURRENT** |
 | 7 | React frontend (Cloudflare Pages) | ⬜ |
 | 8 | LangSmith observability, ProcureBench-35 eval suite & CI | ⬜ (Planned) |
 | 9 | Docker, deployment & production hardening | ⬜ |
