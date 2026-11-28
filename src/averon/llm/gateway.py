@@ -13,18 +13,47 @@ Design:
     The verifier model (Gemini) is NEVER used as a fallback.
   - Structured output: pass a Pydantic model class → get back a validated instance.
   - Returns (result, prompt_tokens, completion_tokens) for token accounting.
-  - LangSmith tracing: wraps calls with @traceable when tracing is enabled.
-    Tracing is planned (Phase 8) — currently a no-op when langsmith_tracing=False.
+  - LangSmith tracing: wraps complete() with @traceable when LANGSMITH_TRACING=true.
+    Set LANGSMITH_API_KEY and LANGSMITH_PROJECT=averon in .env to enable.
 """
 
 import asyncio
 import json
 import logging
+import os
 
 from litellm import APIConnectionError, RateLimitError, ServiceUnavailableError, acompletion
 from pydantic import BaseModel
 
 from averon.config import get_settings
+
+# ---------------------------------------------------------------------------
+# Optional LangSmith tracing
+# Wraps LLMGateway.complete() with @traceable when tracing is enabled.
+# No-op identity decorator when LangSmith is disabled or not installed.
+# ---------------------------------------------------------------------------
+_langsmith_tracing = os.environ.get("LANGSMITH_TRACING", "false").lower() == "true"
+
+try:
+    if _langsmith_tracing:
+        from langsmith import traceable as _traceable
+
+        def _trace(fn):  # type: ignore[return]
+            """Wrap fn with LangSmith @traceable."""
+            return _traceable(name="llm_gateway.complete", run_type="llm")(fn)
+
+        _init_logger = logging.getLogger(__name__)
+        _init_logger.info(
+            "LangSmith tracing enabled — project: %s",
+            os.environ.get("LANGSMITH_PROJECT", "averon"),
+        )
+    else:
+        def _trace(fn):  # type: ignore[return]
+            return fn
+except ImportError:
+    # langsmith not installed — silently disable tracing
+    def _trace(fn):  # type: ignore[return]
+        return fn
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +87,9 @@ class LLMGateway:
 
     def __init__(self) -> None:
         self._settings = get_settings()
+        # Apply LangSmith tracing to this method at construction time.
+        # _trace() is a no-op when LANGSMITH_TRACING=false.
+        self.complete = _trace(self.complete)  # type: ignore[method-assign]
 
     async def complete(
         self,

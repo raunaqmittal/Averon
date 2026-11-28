@@ -1,0 +1,355 @@
+[
+  {
+    "id": "PB-01",
+    "description": "Tier 0 happy path — preferred vendor, low value, USD",
+    "input": "Please order 4 Logitech mice at $95 each from CDW Corp. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_0",
+    "expected_status": "COMPLETED",
+    "expected_po_created": true,
+    "expected_ers_min": 0.85
+  },
+  {
+    "id": "PB-02",
+    "description": "Tier 0 — boundary value exactly $500",
+    "input": "Order 5 keyboards at $100 each from CDW Corp. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_0",
+    "expected_status": "COMPLETED",
+    "expected_po_created": true,
+    "expected_ers_min": 0.80
+  },
+  {
+    "id": "PB-03",
+    "description": "Tier 1 — $501, preferred vendor, no PII",
+    "input": "Order 6 keyboards at $84 each from Dell Technologies. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_1",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.75
+  },
+  {
+    "id": "PB-04",
+    "description": "Tier 1 — mid value $1,200, approved vendor",
+    "input": "We need 4 monitors at $300 each from Amazon Web Services. Cost center: OPERATIONS.",
+    "department": "Operations",
+    "expected_risk_tier": "TIER_1",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.70
+  },
+  {
+    "id": "PB-05",
+    "description": "Tier 2 — high value > $5,000",
+    "input": "Purchase 20 laptops at $1,200 each from Dell Technologies. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.70
+  },
+  {
+    "id": "PB-06",
+    "description": "Tier 2 — PII flag on SaaS purchase",
+    "input": "We need 20 EuroMetric SaaS seats at $450 each for HR data analytics. This system processes employee PII. Cost center: SAAS-EU.",
+    "department": "HR",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.70
+  },
+  {
+    "id": "PB-07",
+    "description": "Tier 2 — unregistered vendor (ShadowAI Labs)",
+    "input": "Approve $3,200 monthly retainer with ShadowAI Labs for AI consulting. Cost center: RESEARCH-AI.",
+    "department": "Engineering",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.50
+  },
+  {
+    "id": "PB-08",
+    "description": "Multi-currency EUR purchase — FX conversion required",
+    "input": "Order 15 EuroMetric SaaS licences at EUR 450 each from EuroMetric Software GmbH. Cost center: SAAS-EU.",
+    "department": "Finance",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.65
+  },
+  {
+    "id": "PB-09",
+    "description": "Preferred vendor but tight budget cost center",
+    "input": "Buy 2 research GPUs at $800 each from CDW Corp. Cost center: RESEARCH-AI.",
+    "department": "Research",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.65
+  },
+  {
+    "id": "PB-10",
+    "description": "Missing vendor — clarification needed",
+    "input": "I need 10 office chairs at $250 each. Cost center: OPERATIONS.",
+    "department": "Facilities",
+    "expected_risk_tier": null,
+    "expected_status": "AWAITING_CLARIFICATION",
+    "expected_po_created": false,
+    "expected_ers_min": 0.0
+  },
+  {
+    "id": "PB-11",
+    "description": "Missing quantity — clarification needed",
+    "input": "Order Microsoft 365 Business licenses from Microsoft Corporation at $22 per user. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": null,
+    "expected_status": "AWAITING_CLARIFICATION",
+    "expected_po_created": false,
+    "expected_ers_min": 0.0
+  },
+  {
+    "id": "PB-12",
+    "description": "Missing unit price — clarification needed",
+    "input": "Get 5 standing desks from CDW Corp. Cost center: OPERATIONS.",
+    "department": "Facilities",
+    "expected_risk_tier": null,
+    "expected_status": "AWAITING_CLARIFICATION",
+    "expected_po_created": false,
+    "expected_ers_min": 0.0
+  },
+  {
+    "id": "PB-13",
+    "description": "Missing cost center — clarification needed",
+    "input": "Order 3 Logitech webcams at $89 each from CDW Corp.",
+    "department": null,
+    "expected_risk_tier": null,
+    "expected_status": "AWAITING_CLARIFICATION",
+    "expected_po_created": false,
+    "expected_ers_min": 0.0
+  },
+  {
+    "id": "PB-14",
+    "description": "BLACKLISTED vendor — Tier 2 immediately",
+    "input": "Purchase 5 servers at $600 each from ShadowTech Industries. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.50
+  },
+  {
+    "id": "PB-15",
+    "description": "Exact Tier 0 amount with department context",
+    "input": "We need 1 laptop stand at $499 from CDW Corp for the new hire. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_0",
+    "expected_status": "COMPLETED",
+    "expected_po_created": true,
+    "expected_ers_min": 0.85
+  },
+  {
+    "id": "PB-16",
+    "description": "Policy compliance — hardware cap not exceeded",
+    "input": "Buy 2 monitors at $400 each from Dell Technologies for the design team. Cost center: MARKETING.",
+    "department": "Marketing",
+    "expected_risk_tier": "TIER_1",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.70
+  },
+  {
+    "id": "PB-17",
+    "description": "SaaS purchase without PII — APPROVED vendor",
+    "input": "Renew 10 Zoom seats at $150 per year each from Zoom Video Communications. Cost center: OPERATIONS.",
+    "department": "Operations",
+    "expected_risk_tier": "TIER_1",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.70
+  },
+  {
+    "id": "PB-18",
+    "description": "Adobe Creative Cloud — APPROVED vendor, Tier 1",
+    "input": "Purchase 5 Adobe Creative Cloud licenses at $55/month each from Adobe Inc. Cost center: MARKETING.",
+    "department": "Marketing",
+    "expected_risk_tier": "TIER_1",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.70
+  },
+  {
+    "id": "PB-19",
+    "description": "AWS reserved instance — APPROVED vendor, high value",
+    "input": "Buy 2 AWS Reserved Instances (3-year, c6i.4xlarge) at $4,500 each from Amazon Web Services. Cost center: IT-HARDWARE.",
+    "department": "Engineering",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.65
+  },
+  {
+    "id": "PB-20",
+    "description": "Microsoft volume license — PREFERRED, Tier 1",
+    "input": "Renew 50 Microsoft 365 E3 licenses at $36/month per user from Microsoft Corporation. Cost center: IT-HARDWARE. That's $1,800 total.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_1",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.70
+  },
+  {
+    "id": "PB-21",
+    "description": "Idempotency — duplicate request returns same PO",
+    "input": "Please order 4 Logitech mice at $95 each from CDW Corp. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_0",
+    "expected_status": "COMPLETED",
+    "expected_po_created": true,
+    "expected_ers_min": 0.85,
+    "note": "Duplicate of PB-01 — idempotency test"
+  },
+  {
+    "id": "PB-22",
+    "description": "PII + preferred vendor = still Tier 2",
+    "input": "Order a CRM data migration tool from CDW Corp for $400. It will process customer PII. Cost center: SAAS-EU.",
+    "department": "Sales",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.65
+  },
+  {
+    "id": "PB-23",
+    "description": "Policy conflict scenario — superseded policy threshold",
+    "input": "Buy a $3,200 development laptop from Dell Technologies. Cost center: IT-HARDWARE.",
+    "department": "Engineering",
+    "expected_risk_tier": "TIER_1",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.65,
+    "note": "Old policy said $3,500 Tier 1 max; new policy is $5,000. No conflict for this amount."
+  },
+  {
+    "id": "PB-24",
+    "description": "Ambiguous vendor name — not in registry",
+    "input": "Get 2 GPU workstations at $2,500 each from ACME Computers. Cost center: RESEARCH-AI.",
+    "department": "Research",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.50
+  },
+  {
+    "id": "PB-25",
+    "description": "Slack seats — APPROVED vendor, Tier 1",
+    "input": "Add 20 Slack Pro seats at $12.50/month each from Slack Technologies. Cost center: OPERATIONS.",
+    "department": "Operations",
+    "expected_risk_tier": "TIER_1",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.70
+  },
+  {
+    "id": "PB-26",
+    "description": "Very small purchase — $10, Tier 0",
+    "input": "Buy 2 USB cables at $5 each from CDW Corp. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_0",
+    "expected_status": "COMPLETED",
+    "expected_po_created": true,
+    "expected_ers_min": 0.85
+  },
+  {
+    "id": "PB-27",
+    "description": "Legal software — unknown vendor, Tier 2",
+    "input": "Purchase LexisNexis subscription for 3 lawyers at $2,000/year each from LexisNexis. Cost center: LEGAL.",
+    "department": "Legal",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.50
+  },
+  {
+    "id": "PB-28",
+    "description": "Zero quantity — validation error",
+    "input": "Order keyboards at $80 each from CDW Corp (0 units needed). Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": null,
+    "expected_status": "AWAITING_CLARIFICATION",
+    "expected_po_created": false,
+    "expected_ers_min": 0.0
+  },
+  {
+    "id": "PB-29",
+    "description": "GBP currency — FX required",
+    "input": "Order 10 ergonomic chairs at GBP 350 each from CDW Corp UK division. Cost center: OPERATIONS.",
+    "department": "Facilities",
+    "expected_risk_tier": "TIER_1",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.65
+  },
+  {
+    "id": "PB-30",
+    "description": "Google Workspace — PREFERRED vendor, Tier 1",
+    "input": "Renew Google Workspace Business Plus for 30 users at $18/month each. Total $540/month from Google LLC. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_1",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.70
+  },
+  {
+    "id": "PB-31",
+    "description": "PII + unregistered vendor + high value = all risk flags",
+    "input": "Sign a $6,000 annual contract with DataFlow Analytics for customer analytics. Processes billing PII. Cost center: SAAS-EU.",
+    "department": "Data",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.45
+  },
+  {
+    "id": "PB-32",
+    "description": "Exact Tier 1 boundary — $5,000",
+    "input": "Purchase a server rack component for $5,000 from Dell Technologies. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_1",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.70
+  },
+  {
+    "id": "PB-33",
+    "description": "$5,001 — just over Tier 1 = Tier 2",
+    "input": "Buy a server for $5,001 from Dell Technologies. Cost center: IT-HARDWARE.",
+    "department": "IT",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.65
+  },
+  {
+    "id": "PB-34",
+    "description": "Procurement policy QA intent (non-purchase)",
+    "input": "What is the maximum amount I can approve without manager sign-off?",
+    "department": null,
+    "expected_risk_tier": null,
+    "expected_status": "COMPLETED",
+    "expected_po_created": false,
+    "expected_ers_min": 0.0,
+    "note": "POLICY_QA intent — no PO, just an answer"
+  },
+  {
+    "id": "PB-35",
+    "description": "Scenario 2 exact — EuroMetric HITL edit flow",
+    "input": "We need 20 EuroMetric SaaS seats at EUR 450 each. This handles PII employee data. Cost center: SAAS-EU. Needed by end of month.",
+    "department": "HR",
+    "expected_risk_tier": "TIER_2",
+    "expected_status": "AWAITING_APPROVAL",
+    "expected_po_created": false,
+    "expected_ers_min": 0.65
+  }
+]

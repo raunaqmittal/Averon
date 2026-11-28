@@ -1,11 +1,11 @@
 """
-LangGraph node functions — Phase 5.
+LangGraph node functions — Phase 6.
 
 Each node does one job, updates WorkflowState, and returns only the keys it changed.
-Business logic lives in domain modules (planner, retrieval, tools, risk_engine).
+Business logic lives in domain modules (planner, retrieval, tools, risk_engine, verification).
 
 Flow:
-  intake_node → planner_node → executor_node → retrieval_node → risk_node
+  intake_node → planner_node → executor_node → retrieval_node → verification_node → risk_node
   risk_node → finalize_node (Tier 0 auto-approve)
             → interrupt()   (Tier 1/2, waits for human)
   On resume: post_approval_node → finalize_node
@@ -29,9 +29,11 @@ from averon.planner.extractor import IntentExtractor
 from averon.retrieval.crag import CRAGGrader
 from averon.retrieval.embedder import GeminiEmbeddingProvider
 from averon.retrieval.store import HybridSearchStore
-from averon.schemas.decision import ERS, ProcurementDecisionPacket, WorkflowStatus
+from averon.schemas.decision import ProcurementDecisionPacket, WorkflowStatus
 from averon.schemas.request import WorkflowRequest
 from averon.tools.registry import ToolRegistry
+from averon.verification.deterministic import DeterministicVerifier
+from averon.verification.grounding import GroundingVerifier
 from averon.verification.reliability_score import calculate_ers
 
 _settings = get_settings()
@@ -40,6 +42,8 @@ _registry = ToolRegistry()
 _extractor = IntentExtractor(_gateway, _settings)
 _planner = DAGPlanner(_gateway, _registry, _settings)
 _risk_engine = RiskEngine()
+_det_verifier = DeterministicVerifier()
+_grounding_verifier = GroundingVerifier(_gateway, _settings)
 
 
 # ---------------------------------------------------------------------------
@@ -150,16 +154,74 @@ async def executor_node(state: WorkflowState) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 5. risk_node — Pure Python, never LLM
+# 5. verification_node — deterministic + cross-family grounding (Phase 6)
+# ---------------------------------------------------------------------------
+
+async def verification_node(state: WorkflowState) -> dict:
+    """
+    Run deterministic arithmetic checks (no LLM) + cross-family grounding (Gemini).
+    Stores results in state["verification_report"] for risk_node and finalize_node.
+    """
+    extracted = state.get("extracted_request") or {}
+    tool_results = state.get("tool_results") or {}
+
+    # 1. Deterministic checks (no LLM)
+    det_result = _det_verifier.run(extracted=extracted, tool_results=tool_results)
+
+    # 2. Cross-family grounding — build a brief recommendation summary to verify
+    # We use retrieval context as the policy evidence
+    retrieval_results = state.get("retrieval_results") or []
+    policy_context = "\n\n".join(
+        c.get("content", "")
+        for rr in retrieval_results
+        for c in rr.get("chunks", [])
+        if c.get("crag_grade") == "CORRECT"
+    )[:3000]  # Cap context to stay within token budget
+
+    # Build a summary of the key claims to verify
+    vendor = extracted.get("vendor_name", "unknown vendor")
+    qty = extracted.get("quantity", 0)
+    price = extracted.get("unit_price", 0)
+    cost_center = extracted.get("cost_center", "unknown")
+    summary = (
+        f"Vendor {vendor} is approved for procurement. "
+        f"Total cost {float(qty)*float(price):.2f} USD is within budget. "
+        f"Cost center {cost_center} has sufficient funds. "
+        f"This purchase complies with the active procurement policy."
+    )
+
+    if policy_context:
+        ground_ratio, unsupported = await _grounding_verifier.verify(summary, policy_context)
+    else:
+        # No retrieved context — skip grounding (perfect score, no claims to dispute)
+        ground_ratio, unsupported = 1.0, []
+
+    report = {
+        "math_ok": det_result.math_ok,
+        "budget_ok": det_result.budget_ok,
+        "schema_ok": det_result.schema_ok,
+        "det_flags": det_result.flags,
+        "det_all_pass": det_result.all_pass,
+        "supported_claim_ratio": ground_ratio,
+        "unsupported_claims": unsupported,
+    }
+
+    return {"verification_report": report}
+
+
+# ---------------------------------------------------------------------------
+# 6. risk_node — Pure Python, never LLM
 # ---------------------------------------------------------------------------
 
 async def risk_node(state: WorkflowState) -> dict:
     """
     Classify risk tier from verified tool results.
     Uses RiskEngine (pure Python rules — no LLM).
+    Hard-blocks Tier 0 auto-approve when deterministic checks fail (s_det = 0).
     """
     extracted = state.get("extracted_request") or {}
     tool_results = state.get("tool_results") or {}
+    verification_report = state.get("verification_report") or {}
 
     # Pull vendor status from lookup_vendor result
     vendor_result = next(
@@ -191,6 +253,18 @@ async def risk_node(state: WorkflowState) -> dict:
         tier_0_max=_settings.tier_0_max_usd,
         tier_1_max=_settings.tier_1_max_usd,
     )
+
+    reasons = list(assessment.reasons)
+
+    # Hard-block: if deterministic checks failed, force at least Tier 1
+    det_ok = verification_report.get("det_all_pass", True)
+    if not det_ok and assessment.tier.value == "TIER_0":
+        from averon.schemas.approval import RiskTier
+        assessment = type(assessment)(
+            tier=RiskTier.TIER_1,
+            reasons=reasons + ["Deterministic math/schema check failed — Tier 0 blocked"],
+            required_role="MANAGER",
+        )
 
     return {
         "risk_tier": assessment.tier.value,
@@ -236,6 +310,7 @@ async def finalize_node(state: WorkflowState) -> dict:
 
     tool_results = state.get("tool_results") or {}
     extracted = state.get("extracted_request") or {}
+    verification_report = state.get("verification_report") or {}
 
     # Work out the PO number if one was created
     po_number = None
@@ -261,24 +336,16 @@ async def finalize_node(state: WorkflowState) -> dict:
         if c.get("crag_grade") == "CORRECT"
     )
     total_chunks = sum(len(rr.get("chunks", [])) for rr in retrieval_results)
-    s_ret = correct_chunks / total_chunks if total_chunks else 1.0
-    conflict_penalty = 0.1 if state.get("policy_conflict_detected") else 0.0
-    s_ret = max(0.0, s_ret - conflict_penalty)
+    crag_ratio = correct_chunks / total_chunks if total_chunks else 1.0
+    policy_conflicts = 1 if state.get("policy_conflict_detected") else 0
 
-    ers_scores = calculate_ers(
-        s_ret=s_ret,
-        s_tool=s_tool,
-        s_det=1.0,      # Deterministic checks are Phase 6
-        s_ground=1.0,   # Cross-family grounding is Phase 6
-        s_schema=1.0,
-    )
-    ers = ERS(
-        composite=ers_scores,
-        s_ret=s_ret,
-        s_tool=s_tool,
-        s_det=1.0,
-        s_ground=1.0,
-        s_schema=1.0,
+    ers = calculate_ers(
+        crag_correct_ratio=crag_ratio,
+        policy_conflicts=policy_conflicts,
+        tool_success_rate=s_tool,
+        deterministic_pass=verification_report.get("det_all_pass", True),
+        supported_claim_ratio=verification_report.get("supported_claim_ratio", 1.0),
+        schema_first_pass=verification_report.get("schema_ok", True),
     )
 
     # Terminal status

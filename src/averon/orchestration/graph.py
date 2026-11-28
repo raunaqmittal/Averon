@@ -28,6 +28,7 @@ from averon.orchestration.nodes import (
     post_approval_node,
     retrieval_node,
     risk_node,
+    verification_node,
 )
 from averon.orchestration.state import WorkflowState
 
@@ -62,6 +63,7 @@ def build_graph():
     builder.add_node("planner_node", planner_node)
     builder.add_node("retrieval_node", retrieval_node)
     builder.add_node("executor_node", executor_node)
+    builder.add_node("verification_node", verification_node)
     builder.add_node("risk_node", risk_node)
     builder.add_node("post_approval_node", post_approval_node)
     builder.add_node("finalize_node", finalize_node)
@@ -71,7 +73,8 @@ def build_graph():
     builder.add_edge("intake_node", "planner_node")
     builder.add_edge("planner_node", "retrieval_node")
     builder.add_edge("retrieval_node", "executor_node")
-    builder.add_edge("executor_node", "risk_node")
+    builder.add_edge("executor_node", "verification_node")
+    builder.add_edge("verification_node", "risk_node")
 
     # Conditional: Tier 0 auto-approve vs HITL interrupt
     builder.add_conditional_edges(

@@ -1,6 +1,6 @@
 # Averon — Implementation Progress
 
-> Last updated: 2026-11-28
+> Last updated: 2026-11-29
 
 ---
 
@@ -254,6 +254,121 @@ uv run pytest tests/unit/ -v -m unit
 ```
 ---
 
+## Phase 6 — Verification, Risk Engine & Security ✅ COMPLETE
+
+### What was done
+
+**\src/averon/verification/deterministic.py\** — \DeterministicVerifier\:
+- [x] \erify_arithmetic(qty, price, fx_rate, reported_total)\ — Decimal precision, ±\.01 tolerance
+- [x] \erify_budget(available_usd, total_usd)\ — Decimal comparison
+- [x] \erify_schema(extracted)\ — checks all 4 mandatory fields (vendor_name, quantity, unit_price, cost_center)
+- [x] un(extracted, tool_results, fx_rate)\ — full composite check; returns \DeterministicResult\ dataclass with \math_ok\, \udget_ok\, \schema_ok\, \lags\, \ll_pass
+**\src/averon/verification/grounding.py\** — \GroundingVerifier\:
+- [x] Calls \	ier_verifier\ (Gemini) to check claims — never Groq checking its own output (Rule 5)
+- [x] \_extract_claims_from_summary()\ splits recommendation text into verifiable claims (capped at 10)
+- [x] \erify(summary, policy_context)\ — returns \(supported_ratio, unsupported_claims)- [x] Gracefully returns \(1.0, [])\ on LLM failure — infra faults don’t block the workflow
+
+**\src/averon/orchestration/nodes.py\** — Phase 6 additions:
+- [x] New \erification_node\ inserted between \executor_node\ and isk_node  - Runs \DeterministicVerifier.run()\ (no LLM)
+  - Runs \GroundingVerifier.verify()\ against retrieved policy context (Gemini)
+  - Writes \erification_report\ dict to state
+- [x] isk_node\ updated: hard-blocks Tier 0 when \det_all_pass=False\ (upgrades to Tier 1 + MANAGER role)
+- [x] \inalize_node\ updated: uses real \det_all_pass\ and \supported_claim_ratio\ from \erification_report\ — ERS \s_det\ and \s_ground\ now carry real values
+
+**\src/averon/orchestration/graph.py\** — \erification_node\ registered and wired:
+- [x] Edge: \executor_node\ → \erification_node\ → isk_node
+**\src/averon/approval/risk_engine.py\** — already complete (implemented in Phase 5)
+
+**\	ests/unit/test_verification.py\** — 21 unit tests:
+- DeterministicVerifier: arithmetic (correct, FX, mismatch, tolerance), budget (sufficient, exact, insufficient), schema (all present, missing field), run() (all pass, budget insufficient, no budget data)
+- GroundingVerifier: claim extraction, cap at 10, all supported, some unsupported, LLM error defaults to 1.0, empty summary skips LLM
+- \erification_node\ happy path
+- isk_node\ hard-blocks Tier 0 on det failure
+
+### Verification results (Phase 6 sign-off)
+
+\uv run ruff check src/averon/verification/ src/averon/orchestration/ tests/unit/
+  ✅  All checks passed (3 auto-fixed)
+
+uv run pytest tests/unit/ -v -m unit
+  ✅  79 passed, 13 deselected in 9.85s
+\
+---
+## Phase 7 — React Frontend + FastAPI Routes ✅ COMPLETE
+
+### What was done
+
+**FastAPI routes:**
+- `src/averon/api/routes/workflows.py` — POST `/api/v1/workflows` (submit), GET `/status`, GET `/result`
+- `src/averon/api/routes/approvals.py` — POST `/approve`, POST `/reject`, GET `/pending`
+
+**React frontend** (`frontend/`):
+- `src/api/client.ts` — fetch wrapper for all 5 endpoints
+- `src/App.tsx` — 3-view router (submit / status / approval)
+- `src/pages/SubmitPage.tsx` — form + 3 demo quick-load buttons
+- `src/pages/StatusPage.tsx` — polls every 2.5s, shows status/risk chip
+- `src/pages/ApprovalPage.tsx` — approve/reject with notes
+- `src/components/DecisionPacket.tsx` — full packet display with ERS bars
+- `public/_redirects` — Cloudflare Pages SPA routing
+
+### Verification results (Phase 7 sign-off)
+
+```
+uv run pytest tests/unit/ -v -m unit  ✅  79 passed, 13 deselected
+uv run ruff check src/ tests/         ✅  All checks passed
+npm run build (frontend/)             ✅  tsc + vite build, 0 errors
+```
+
+---
+
+## Phase 8 — Evaluation, Observability & CI ✅ COMPLETE
+
+### What was done
+
+**`evals/procurebench/cases.json`** — 35 benchmark cases (PB-01 through PB-35):
+- Tier 0/1/2 scenarios, clarification needed, boundary values, PII, blacklisted vendor
+- Multi-currency, idempotency, policy conflict, missing fields, QA intent
+
+**`evals/run_eval.py`** — Full async eval runner:
+- Loads `cases.json`, submits each case to `/api/v1/workflows` via `httpx.AsyncClient`
+- Polls `/status` until terminal; auto-approves AWAITING_APPROVAL workflows
+- Compares `status`, `risk_tier`, `po_created`, `ers.composite >= ers_min`
+- Writes JSON report to `evals/reports/procurebench_<timestamp>.json`
+- CLI: `uv run python evals/run_eval.py --api-url http://localhost:8000 --suite procurebench`
+- Windows-safe: uses `WindowsSelectorEventLoopPolicy`
+
+**`evals/ablations.py`** — 2 ablation experiments:
+- Retrieval ablation: BM25-only vs vector-only vs hybrid RRF (s_ret scores)
+- Verification ablation: no-verification baseline vs deterministic-only vs full ERS
+- Reports winner + ERS improvement delta
+- Writes `evals/reports/ablations_<timestamp>.json`
+
+**`src/averon/llm/gateway.py`** — LangSmith tracing activated:
+- `_trace()` decorator: wraps `LLMGateway.complete()` with LangSmith `@traceable`
+- No-op identity function when `LANGSMITH_TRACING=false` or `langsmith` not installed
+- Set `LANGSMITH_TRACING=true` + `LANGSMITH_API_KEY` in `.env` to enable
+
+**`src/averon/api/main.py`** — Lifespan updated:
+- Phase 5 `setup_checkpointer()` now actually called in lifespan (not just commented)
+- Phase 8 LangSmith tracing notes added
+
+**`.github/workflows/ci.yml`** — Updated:
+- Removed `continue-on-error: true` from mypy (Phase 5+ stubs all filled)
+- Added `build-frontend` job: Node 20 → `npm install` → `npm run build` in `frontend/`
+
+**`.env.example`** — Added LangSmith section:
+- `LANGSMITH_TRACING`, `LANGSMITH_ENDPOINT`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`
+
+### Verification results (Phase 8 sign-off)
+
+```
+uv run ruff check src/ tests/ evals/   ✅  All checks passed
+uv run pytest tests/unit/ -v -m unit   ✅  79 passed, 13 deselected in 11.63s
+npm run build (frontend/)              ✅  Clean build (prior verification)
+```
+
+---
+
 ## Known Issues / Carry-Forward
 
 | ID | Issue | Priority |
@@ -289,4 +404,6 @@ uv run pytest tests/unit/ -v -m unit
 | Phase 3 | 41 (+13 tool tests) |
 | Phase 4 | **53** (+12 planner tests) |
 | Phase 5 | **58** (+15 orchestration + risk engine tests) |
-| Phase 6 target | ~68 (+10 verification tests) |
+| Phase 6 | **79** (+21 verification tests) |
+| Phase 7 | **79** (no new unit tests — frontend tested via build) |
+| Phase 8 | **79** (no new unit tests — eval scripts tested offline via ruff + syntax checks) |

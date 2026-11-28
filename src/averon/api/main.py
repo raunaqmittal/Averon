@@ -44,8 +44,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 2. Initialize database connection pool
     await create_pool()
 
-    # Phase 5 addition: await AsyncPostgresSaver.setup() here
-    # Phase 8 addition: initialize Langfuse OTel SDK here
+    # 3. Set up LangGraph checkpoint table (Phase 5)
+    from averon.orchestration.graph import setup_checkpointer  # noqa: PLC0415
+
+    await setup_checkpointer()
+
+    # 4. LangSmith tracing already activated via env vars — no SDK init needed.
+    #    Set LANGSMITH_TRACING=true + LANGSMITH_API_KEY in .env to enable.
 
     logger.info("Averon API ready")
 

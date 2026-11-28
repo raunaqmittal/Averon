@@ -35,6 +35,9 @@ class WorkflowState(TypedDict):
     # Tool results — step_id → {"ok": bool, "data": ..., "degraded": bool}
     tool_results: dict[str, Any]
 
+    # Verification — DeterministicResult + GroundingVerifier output (Phase 6)
+    verification_report: dict | None   # serialized DeterministicResult + grounding fields
+
     # Risk (computed by risk_node, pure Python — never LLM)
     risk_tier: str | None      # "TIER_0" | "TIER_1" | "TIER_2"
     risk_reasons: list[str]

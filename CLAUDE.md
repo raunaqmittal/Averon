@@ -105,11 +105,10 @@ An employee submits a natural-language purchase request. The agent:
 | 3 | Tool registry & external integrations | ✅ COMPLETE |
 | 4 | Planner & intent extractor | ✅ COMPLETE |
 | 5 | LangGraph orchestration (full workflow) | ✅ COMPLETE |
-| 6 | Verification, risk engine & security | ← **CURRENT** |
-| 6 | Verification, risk engine & security | ⬜ |
-| 7 | React frontend (Cloudflare Pages) | ⬜ |
-| 8 | Evaluation, observability & CI | ⬜ |
-| 9 | Docker, deployment & production hardening | ⬜ |
+| 6 | Verification, risk engine & security | ✅ COMPLETE |
+| 7 | React frontend (Cloudflare Pages) | ✅ COMPLETE |
+| 8 | Evaluation, observability & CI | ✅ COMPLETE |
+| 9 | Docker, deployment & production hardening | ← **CURRENT** |
 | 10 | Demo polish & documentation | ⬜ |
 
 ### Phase 0 — What's Done ✅

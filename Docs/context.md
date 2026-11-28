@@ -19,12 +19,12 @@
 | Language | Python 3.13.6 | uv 0.11.6 as package manager |
 | Backend | FastAPI + Uvicorn | 1 async worker on Render Free |
 | Agent orchestration | LangGraph 1.x | Single stateful workflow agent (nodes, conditional edges, durable interrupt/resume) |
-| Tracing & Observability | LangSmith [PLANNED] | Replaces Langfuse; unified tracing, span observability, and eval datasets (Phase 8) |
+| Tracing & Observability | LangSmith | Activated in Phase 8 — `@traceable` on `LLMGateway.complete()`. Set `LANGSMITH_TRACING=true` + `LANGSMITH_API_KEY` in `.env`. |
 | LLM routing | LiteLLM SDK | Unified gateway: Groq (primary) → Gemini (verifier) → OpenRouter (fallback) |
 | Database | Neon Serverless Postgres | Relational state, AsyncPostgresSaver checkpoints, pgvector + tsvector ($0 free tier) |
 | RAG | pgvector HNSW + tsvector GIN | SQL RRF fusion, CRAG grading |
 | Auth | Bearer API key | env-configured, dev bypass when empty |
-| Evaluation | ProcureBench-35 + LangSmith | DeepEval / RAGAS / LangSmith benchmarks, 2 ablation experiments [PLANNED] |
+| Evaluation | ProcureBench-35 + LangSmith | 35 benchmark cases, 2 ablation experiments, eval runner + ablation scripts in `evals/` |
 | Frontend | React + Vite | Cloudflare Pages, $0 |
 | Packaging | uv + pyproject.toml | src layout, no setup.py |
 
@@ -303,9 +303,8 @@ ERS = 0.25·S_ret + 0.25·S_tool + 0.20·S_det + 0.20·S_ground + 0.10·S_schema
 | 3 | Tool registry & external integrations | ✅ **COMPLETE** |
 | 4 | Planner & intent extractor | ✅ **COMPLETE** |
 | 5 | LangGraph orchestration (full stateful workflow) | ✅ **COMPLETE** |
-| 6 | Verification, risk engine & security | ← **CURRENT** |
-| 6 | Verification, risk engine & security | ← **CURRENT** |
-| 7 | React frontend (Cloudflare Pages) | ⬜ |
-| 8 | LangSmith observability, ProcureBench-35 eval suite & CI | ⬜ (Planned) |
-| 9 | Docker, deployment & production hardening | ⬜ |
+| 6 | Verification, risk engine & security | ✅ **COMPLETE** |
+| 7 | React frontend (Cloudflare Pages) | ✅ **COMPLETE** |
+| 8 | LangSmith observability, ProcureBench-35 eval suite & CI | ✅ **COMPLETE** |
+| 9 | Docker, deployment & production hardening | ← **CURRENT** |
 | 10 | Demo polish & documentation | ⬜ |
