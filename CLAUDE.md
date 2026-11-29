@@ -75,7 +75,46 @@ src/averon/           ← Main Python package (src layout)
 
 10. **Free-tier Gemini trains on data.** Only synthetic/redacted data may be sent to free-tier Gemini API. Display "Demo Mode — Synthetic Data Only" notice in UI. Note on SDK: `google-genai` is the modern official Google GenAI SDK; legacy `google-generativeai` is deprecated.
 
-11. **LangGraph vs. LangSmith distinction.** LangGraph handles runtime agent execution and stateful workflow control flow (nodes, edges, interrupts, Postgres checkpointing). LangSmith handles external tracing, observability spans, and evaluation datasets/benchmarks. LangSmith integration is **planned** for Phase 8, not yet active in runtime code.
+11. **LangGraph vs. LangSmith distinction.** LangGraph handles runtime agent execution and stateful workflow control flow (nodes, edges, interrupts, Postgres checkpointing). LangSmith handles external tracing, observability spans (`@traceable` in `gateway.py`), and evaluation datasets/benchmarks (`evals/run_eval.py`, `evals/ablations.py`).
+
+### Phase 4 — What's Done ✅
+- `src/averon/planner/extractor.py` — `IntentExtractor` using `tier_fast` model; mandatory field enforcement & clarification questions
+- `src/averon/planner/dag_planner.py` — `DAGPlanner` using `tier_reasoning` model; tool catalog injection, DAG validation, max 8 steps
+- 12 unit tests in `tests/unit/test_planner.py` — all pass (53 total passing)
+
+### Phase 5 — What's Done ✅
+- `src/averon/orchestration/state.py` — `WorkflowState` TypedDict
+- `src/averon/orchestration/nodes.py` — intake, planner, retrieval, executor, risk_node, post_approval_node, finalize_node
+- `src/averon/orchestration/graph.py` — StateGraph assembly, `interrupt_before=["post_approval_node"]`, conditional routing
+- `src/averon/approval/risk_engine.py` — Pure Python deterministic `RiskEngine.classify()` (Tier 0/1/2)
+- 15 unit tests in `tests/unit/test_orchestration.py` — all pass (58 total passing)
+
+### Phase 6 — What's Done ✅
+- `src/averon/verification/deterministic.py` — `DeterministicVerifier`: arithmetic, budget, schema checks (all math in Decimal)
+- `src/averon/verification/grounding.py` — `GroundingVerifier`: cross-family Gemini judge checks Groq claims
+- `verification_node` inserted into LangGraph between `executor_node` and `risk_node`
+- 21 unit tests in `tests/unit/test_verification.py` — all pass (79 total passing)
+
+### Phase 7 — What's Done ✅
+- `src/averon/api/routes/workflows.py` — POST submit, GET status, GET result
+- `src/averon/api/routes/approvals.py` — POST approve, POST reject, GET pending
+- `frontend/` — Full React 18 + Vite + TypeScript SPA with Submit, Status polling, and Approval views + ERS visualization
+- Clean production build: `npm run build` passes with zero errors
+
+### Phase 8 — What's Done ✅
+- `evals/procurebench/cases.json` — 35 curated benchmark cases
+- `evals/run_eval.py` — Async eval runner against live API with automated approval handling and JSON reporting
+- `evals/ablations.py` — Retrieval mode (BM25 vs Vector vs Hybrid RRF) & verification depth ablations
+- `src/averon/llm/gateway.py` — LangSmith `@traceable` wrapper wired
+- `.github/workflows/ci.yml` — Added frontend build job, mypy type checks, lint + unit test matrix
+
+### Phase 9 — What's Done ✅
+- `Dockerfile` — Multi-stage Python 3.13-slim build, non-root user, uv layer caching
+- `.dockerignore` — Excludes dev artifacts, venvs, and secrets
+- `render.yaml` — Blueprint for automated Render Free Web Service deployment
+- `frontend/wrangler.toml` — Cloudflare Pages deployment configuration
+- `Docs/deployment.md` — Step-by-step production runbook ($0 stack)
+- Frontend cold-start resilience: warmup polling banner for Render free-tier sleep cycles
 
 ## Business Use Case — ProcureGuard Ops
 An employee submits a natural-language purchase request. The agent:
@@ -108,8 +147,8 @@ An employee submits a natural-language purchase request. The agent:
 | 6 | Verification, risk engine & security | ✅ COMPLETE |
 | 7 | React frontend (Cloudflare Pages) | ✅ COMPLETE |
 | 8 | Evaluation, observability & CI | ✅ COMPLETE |
-| 9 | Docker, deployment & production hardening | ← **CURRENT** |
-| 10 | Demo polish & documentation | ⬜ |
+| 9 | Docker, deployment & production hardening | ✅ COMPLETE |
+| 10 | Demo polish & documentation | ← **CURRENT** |
 
 ### Phase 0 — What's Done ✅
 - All `src/averon/` modules created (config, db, api, schemas, llm, retrieval, tools, planner, verification, approval, orchestration)

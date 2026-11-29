@@ -1,0 +1,66 @@
+# =============================================================================
+# Averon — .dockerignore
+# Keeps the Docker build context small and fast.
+# =============================================================================
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments (never copy into image — builder stage handles deps)
+.venv/
+venv/
+env/
+
+# Test / dev artifacts
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+*.log
+
+# Local env — never bake secrets into image!
+.env
+.env.local
+
+# Node / frontend build artifacts (backend image doesn't need them)
+frontend/node_modules/
+frontend/dist/
+node_modules/
+
+# Docs and non-runtime files
+Docs/
+evals/
+data/
+tests/
+*.md
+*.txt
+!requirements.md
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Existing local caches
+*.sqlite
+*.db

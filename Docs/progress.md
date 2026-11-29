@@ -258,42 +258,54 @@ uv run pytest tests/unit/ -v -m unit
 
 ### What was done
 
-**\src/averon/verification/deterministic.py\** — \DeterministicVerifier\:
-- [x] \erify_arithmetic(qty, price, fx_rate, reported_total)\ — Decimal precision, ±\.01 tolerance
-- [x] \erify_budget(available_usd, total_usd)\ — Decimal comparison
-- [x] \erify_schema(extracted)\ — checks all 4 mandatory fields (vendor_name, quantity, unit_price, cost_center)
-- [x] un(extracted, tool_results, fx_rate)\ — full composite check; returns \DeterministicResult\ dataclass with \math_ok\, \udget_ok\, \schema_ok\, \lags\, \ll_pass
-**\src/averon/verification/grounding.py\** — \GroundingVerifier\:
-- [x] Calls \	ier_verifier\ (Gemini) to check claims — never Groq checking its own output (Rule 5)
-- [x] \_extract_claims_from_summary()\ splits recommendation text into verifiable claims (capped at 10)
-- [x] \erify(summary, policy_context)\ — returns \(supported_ratio, unsupported_claims)- [x] Gracefully returns \(1.0, [])\ on LLM failure — infra faults don’t block the workflow
+**src/averon/verification/deterministic.py** — DeterministicVerifier:
+- [x] erify_arithmetic(qty, price, fx_rate, reported_total) — Decimal precision, ±0.01 tolerance
+- [x] erify_budget(available_usd, total_usd) — Decimal comparison
+- [x] erify_schema(extracted) — checks all 4 mandatory fields (vendor_name, quantity, unit_price, cost_center)
+- [x] 
+un(extracted, tool_results, fx_rate) — full composite check; returns DeterministicResult dataclass with math_ok, udget_ok, schema_ok, lags, ll_pass
 
-**\src/averon/orchestration/nodes.py\** — Phase 6 additions:
-- [x] New \erification_node\ inserted between \executor_node\ and isk_node  - Runs \DeterministicVerifier.run()\ (no LLM)
-  - Runs \GroundingVerifier.verify()\ against retrieved policy context (Gemini)
-  - Writes \erification_report\ dict to state
-- [x] isk_node\ updated: hard-blocks Tier 0 when \det_all_pass=False\ (upgrades to Tier 1 + MANAGER role)
-- [x] \inalize_node\ updated: uses real \det_all_pass\ and \supported_claim_ratio\ from \erification_report\ — ERS \s_det\ and \s_ground\ now carry real values
+**src/averon/verification/grounding.py** — GroundingVerifier:
+- [x] Calls 	ier_verifier (Gemini) to check claims — never Groq checking its own output (Rule 5)
+- [x] _extract_claims_from_summary() splits recommendation text into verifiable claims (capped at 10)
+- [x] erify(summary, policy_context) — returns (supported_ratio, unsupported_claims)
+- [x] Gracefully returns (1.0, []) on LLM failure — infra faults don't block the workflow
 
-**\src/averon/orchestration/graph.py\** — \erification_node\ registered and wired:
-- [x] Edge: \executor_node\ → \erification_node\ → isk_node
-**\src/averon/approval/risk_engine.py\** — already complete (implemented in Phase 5)
+**src/averon/orchestration/nodes.py** — Phase 6 additions:
+- [x] New erification_node inserted between executor_node and 
+isk_node
+  - Runs DeterministicVerifier.run() (no LLM)
+  - Runs GroundingVerifier.verify() against retrieved policy context (Gemini)
+  - Writes erification_report dict to state
+- [x] 
+isk_node updated: hard-blocks Tier 0 when det_all_pass=False (upgrades to Tier 1 + MANAGER role)
+- [x] inalize_node updated: uses real det_all_pass and supported_claim_ratio from erification_report — ERS s_det and s_ground now carry real values
 
-**\	ests/unit/test_verification.py\** — 21 unit tests:
+**src/averon/orchestration/graph.py** — erification_node registered and wired:
+- [x] Edge: executor_node → erification_node → 
+isk_node
+
+**src/averon/approval/risk_engine.py** — already complete (implemented in Phase 5)
+
+**	ests/unit/test_verification.py** — 21 unit tests:
 - DeterministicVerifier: arithmetic (correct, FX, mismatch, tolerance), budget (sufficient, exact, insufficient), schema (all present, missing field), run() (all pass, budget insufficient, no budget data)
 - GroundingVerifier: claim extraction, cap at 10, all supported, some unsupported, LLM error defaults to 1.0, empty summary skips LLM
-- \erification_node\ happy path
-- isk_node\ hard-blocks Tier 0 on det failure
+- erification_node happy path
+- 
+isk_node hard-blocks Tier 0 on det failure
 
 ### Verification results (Phase 6 sign-off)
 
-\uv run ruff check src/averon/verification/ src/averon/orchestration/ tests/unit/
+`
+uv run ruff check src/averon/verification/ src/averon/orchestration/ tests/unit/
   ✅  All checks passed (3 auto-fixed)
 
 uv run pytest tests/unit/ -v -m unit
   ✅  79 passed, 13 deselected in 9.85s
-\
+`
+
 ---
+
 ## Phase 7 — React Frontend + FastAPI Routes ✅ COMPLETE
 
 ### What was done
@@ -369,6 +381,35 @@ npm run build (frontend/)              ✅  Clean build (prior verification)
 
 ---
 
+## Phase 9 — Docker, Deployment & Production Hardening ✅ COMPLETE
+
+### What was done
+
+**Docker Configuration:**
+- [x] `Dockerfile` — Multi-stage Python 3.13-slim image tailored for Render Free (512 MB RAM limit). Uses uv binary layer caching, `--no-dev` dependency installation, non-root user `averon` (UID 1000), and single Uvicorn worker.
+- [x] `.dockerignore` — Excludes `.venv`, caches, test files, docs, frontend build artifacts, and secrets from image build context.
+- [x] `docker-compose.yml` — Local development stack running PostgreSQL 16 + pgvector (`averon_dev`) and hot-reloading FastAPI backend.
+
+**Deployment Specifications:**
+- [x] `render.yaml` — Render Blueprint specification declaring the `averon-api` web service on Oregon region, free plan, environment variables, resource limits, and healthCheckPath `/health`.
+- [x] `frontend/wrangler.toml` — Cloudflare Pages deployment configuration with SPA fallback rewrite rules.
+- [x] `Docs/deployment.md` — Complete production deployment runbook covering Render backend setup, Cloudflare Pages frontend hosting, Neon connection configuration, and local Docker development.
+
+**Production Hardening & Cold-Start Resilience:**
+- [x] `frontend/src/api/client.ts` — Added `checkReady()` polling utility targeting `/ready` with timeout safety.
+- [x] `frontend/src/App.tsx` — Added user-friendly cold-start warmup banner that gracefully informs users during Render Free container spin-up (~30–60s).
+- [x] `src/averon/api/routes/health.py` — Liveness (`/health`) and database-aware readiness (`/ready`) probes verified.
+
+### Verification results (Phase 9 sign-off)
+
+```
+uv run ruff check src/ tests/ evals/   ✅  All checks passed
+uv run pytest tests/unit/ -v -m unit   ✅  79 passed, 13 deselected in 15.36s
+npm run build (in frontend/)           ✅  tsc && vite build in 836ms (0 errors)
+```
+
+---
+
 ## Known Issues / Carry-Forward
 
 | ID | Issue | Priority |
@@ -407,3 +448,4 @@ npm run build (frontend/)              ✅  Clean build (prior verification)
 | Phase 6 | **79** (+21 verification tests) |
 | Phase 7 | **79** (no new unit tests — frontend tested via build) |
 | Phase 8 | **79** (no new unit tests — eval scripts tested offline via ruff + syntax checks) |
+| Phase 9 | **79** (deployment configs & frontend build verified) |

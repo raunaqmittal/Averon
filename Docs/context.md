@@ -34,7 +34,7 @@
 
 It is vital to keep **LangGraph** and **LangSmith** conceptually and functionally distinct:
 - **LangGraph (Execution / Orchestration):** The in-process state machine orchestrating the agent. It manages `WorkflowState`, step transitions, DAG tool dispatch, deterministic verification gates, and durable human-in-the-loop pauses via `interrupt()` and `AsyncPostgresSaver`.
-- **LangSmith (Observability & Evaluation — Planned):** The external platform used for monitoring, tracing execution steps/spans, debugging prompt outputs, latency/token auditing, and executing automated evaluation datasets (ProcureBench-35) and ablations. LangSmith integration is scheduled for **Phase 8 (planned, not yet implemented)**.
+- **LangSmith (Observability & Evaluation):** The external platform used for monitoring, tracing execution steps/spans (`@traceable`), debugging prompt outputs, latency/token auditing, and executing automated evaluation datasets (ProcureBench-35) and ablations. Fully integrated in **Phase 8**.
 
 ---
 
@@ -213,7 +213,7 @@ NEON_POOL_URL=postgresql://...      # pooled — app runtime
 # API Auth (leave empty in dev to bypass)
 API_KEY=
 
-# Observability & Evaluation (LangSmith — Planned for Phase 8)
+# Observability & Evaluation (LangSmith — Phase 8)
 # Replaces legacy Langfuse setup
 LANGSMITH_TRACING=true
 LANGSMITH_ENDPOINT=https://api.smith.langchain.com
@@ -260,7 +260,7 @@ uv run python scripts/seed_db.py
 | **Render** | FastAPI backend | 512 MB RAM, 15-min sleep |
 | **Neon** | PostgreSQL + pgvector | 1 GB storage, 300-500ms cold start |
 | **Cloudflare Pages** | React frontend | Unlimited bandwidth |
-| **LangSmith** | Tracing & Evaluation (Planned) | Developer / Free tier |
+| **LangSmith** | Tracing & Evaluation | Developer / Free tier |
 | **Groq** | Primary LLM | Free tier (rate limited) |
 | **Gemini API** | Verifier LLM | Free tier (trains on data — synthetic only!) |
 
@@ -306,5 +306,5 @@ ERS = 0.25·S_ret + 0.25·S_tool + 0.20·S_det + 0.20·S_ground + 0.10·S_schema
 | 6 | Verification, risk engine & security | ✅ **COMPLETE** |
 | 7 | React frontend (Cloudflare Pages) | ✅ **COMPLETE** |
 | 8 | LangSmith observability, ProcureBench-35 eval suite & CI | ✅ **COMPLETE** |
-| 9 | Docker, deployment & production hardening | ← **CURRENT** |
-| 10 | Demo polish & documentation | ⬜ |
+| 9 | Docker, deployment & production hardening | ✅ **COMPLETE** |
+| 10 | Demo polish & documentation | ← **CURRENT** |

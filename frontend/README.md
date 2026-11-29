@@ -22,4 +22,4 @@ output directory `dist`, and add `VITE_API_URL` env var pointing to the
 Render API service.
 
 ## Implementation
-Phase 7 (frontend & polish).
+Phase 7 completed — Full-featured Vite + React 18 + TypeScript SPA with live status polling, human-in-the-loop review/edit/approval, and transparent ERS score visualization. Cloudflare Pages ready.

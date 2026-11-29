@@ -1,0 +1,23 @@
+# =============================================================================
+# Averon Frontend — Cloudflare Pages deployment config
+#
+# How to deploy:
+#   1. Go to https://dash.cloudflare.com → Pages → "Create a project"
+#   2. Connect your GitHub repo
+#   3. Set:
+#      - Framework preset: Vite
+#      - Build command:    npm run build
+#      - Build output dir: dist
+#      - Root directory:   frontend
+#   4. Add environment variable:
+#      VITE_API_URL = https://averon-api.onrender.com
+# =============================================================================
+
+[build]
+  command = "npm run build"
+  destination = "dist"
+
+[[redirects]]
+  from = "/*"
+  to   = "/index.html"
+  status = 200

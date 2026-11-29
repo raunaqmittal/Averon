@@ -1,5 +1,17 @@
-// All API calls to the FastAPI backend
+// All API calls to the FastAPI backend.
+// VITE_API_URL is set at build time for production (Cloudflare Pages env var).
+// In dev (npm run dev), leave it unset — Vite proxy or direct localhost:8000 is used.
 const BASE = import.meta.env.VITE_API_URL ?? "";
+
+/** Ping /ready until the backend wakes up from Render's 15-min sleep. */
+export async function checkReady(): Promise<boolean> {
+  try {
+    const res = await fetch(`${BASE}/ready`, { signal: AbortSignal.timeout(5000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 export async function submitWorkflow(text: string, department?: string) {
   const res = await fetch(`${BASE}/api/v1/workflows`, {
@@ -43,3 +55,4 @@ export async function rejectWorkflow(id: string, reason: string) {
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
+

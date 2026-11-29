@@ -18,8 +18,8 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
 COPY pyproject.toml uv.lock* ./
 
 # Install production dependencies into /app/.venv
-# --no-dev: exclude dev/eval groups
-# --no-install-project: package itself installed in runtime stage
+# --no-dev: exclude dev/test dependency groups
+# --no-install-project: source package itself installed in runtime stage
 RUN uv sync --frozen --no-dev --no-install-project
 
 # ---------------------------------------------------------------------------
@@ -29,7 +29,7 @@ FROM python:3.13-slim AS runtime
 
 WORKDIR /app
 
-# Non-root user for security
+# Non-root user for security (Render recommends this)
 RUN useradd --create-home --uid 1000 averon
 
 # Copy virtual environment from builder stage
@@ -50,11 +50,11 @@ USER averon
 EXPOSE 8000
 
 # Single Uvicorn worker on Render Free (0.1 CPU shared)
-# Async concurrency handles multiple simultaneous workflow SSE streams
+# Async concurrency handles multiple simultaneous requests.
+# Note: uvloop is Linux-only — uvicorn[standard] picks it up automatically
+# when available; no need to specify --loop uvloop here.
 CMD ["uvicorn", "averon.api.main:app", \
      "--host", "0.0.0.0", \
      "--port", "8000", \
      "--workers", "1", \
-     "--loop", "uvloop", \
      "--log-level", "info"]
-

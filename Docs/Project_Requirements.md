@@ -15,7 +15,7 @@
 | **Runtime & Language** | Python 3.13.6 · uv | Core application runtime using src layout (`src/averon/`). |
 | **API Backend** | FastAPI + Uvicorn | Single asynchronous worker on Render Free. Asynchronous workflow submission (`HTTP 202 Accepted`) and RFC 7807 error handling. |
 | **Agent Orchestration** | **LangGraph 1.x** | **In-process stateful agent execution.** Orchestrates the Directed Acyclic Graph (DAG), manages state transitions across nodes, executes conditional routing, enforces recursion limits, and drives durable Human-in-the-Loop pauses via `interrupt()` and PostgreSQL checkpointing. |
-| **Observability & Evaluation** | **LangSmith** *(PLANNED)* | **External tracing, observability, and evaluation (Scheduled for Phase 8; replaces Langfuse).** Captures nested execution spans (planning, retrieval, tool calls, verification), token accounting, latency, and executes offline benchmark evaluation datasets (ProcureBench-35) with consistency scoring (pass^k). |
+| **Observability & Evaluation** | **LangSmith** | **External tracing, observability, and evaluation.** Captures nested execution spans (`@traceable`), token accounting, latency, ablation studies, and benchmark evaluation datasets (ProcureBench-35). |
 | **LLM Gateway** | **LiteLLM SDK** | **Unified provider-agnostic routing gateway.** Handles model aliases (`settings.llm_tier_*`), retry/exponential backoff on rate limits (429/503), provider failover (Groq → Gemini → OpenRouter), and structured JSON outputs. |
 | **Database & Vector Search** | **Neon Serverless Postgres** | **Unified operational and retrieval persistence.** Stores relational application state, LangGraph `AsyncPostgresSaver` checkpoints, enterprise mock ERP data, and pgvector embeddings (`halfvec(768)`) paired with `tsvector` full-text search. |
 | **Document Retrieval (RAG)** | Hybrid pgvector + tsvector | Reciprocal Rank Fusion (SQL RRF) combining cosine vector distance and BM25 full-text rank, gated by Corrective RAG (CRAG) grading. |
@@ -27,7 +27,7 @@
 
 To maintain clean modular boundaries:
 - **LangGraph is execution only:** LangGraph builds and executes the state graph (`StateGraph`), holds the active `WorkflowState`, coordinates tool invocations, and pauses execution at HITL approval gates. It does **not** handle dashboard metrics, evaluation scoring, or telemetry collection.
-- **LangSmith is observability and evaluation only:** LangSmith captures background telemetry spans, provides execution trace visibility for debugging, and powers the offline test harness (ProcureBench-35). LangSmith integration is strictly **planned** for Phase 8 and does not affect the core agent control flow.
+- **LangSmith is observability and evaluation only:** LangSmith captures background telemetry spans, provides execution trace visibility for debugging, and powers the offline test harness (ProcureBench-35) and ablations. LangSmith integration is implemented in Phase 8 via `@traceable` spans and does not affect the core agent control flow.
 
 ---
 
