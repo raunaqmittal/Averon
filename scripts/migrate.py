@@ -59,7 +59,7 @@ def main() -> None:
 
     # Redact credentials for display
     display_url = url[:url.find("@") + 1] + "***" if "@" in url else url[:50] + "..."
-    print(f"Averon — Database Migration Runner")
+    print("Averon — Database Migration Runner")
     print(f"Target: {display_url}\n")
 
     # Windows: psycopg3 async requires SelectorEventLoop (not the default ProactorEventLoop)

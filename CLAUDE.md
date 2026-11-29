@@ -116,6 +116,13 @@ src/averon/           ← Main Python package (src layout)
 - `Docs/deployment.md` — Step-by-step production runbook ($0 stack)
 - Frontend cold-start resilience: warmup polling banner for Render free-tier sleep cycles
 
+### Phase 10 — What's Done ✅
+- `scripts/demo.py` — Multi-scenario interactive terminal demo runner (scenarios 1, 2, 3)
+- `Docs/demo_walkthrough.md` — Comprehensive project presentation, live walkthrough, and viva defense guide
+- `data/policies/budget_guide.md` — Complete enterprise cost center and budget allocation guide
+- Frontend HITL modification support in `ApprovalPage.tsx` (edit quantity directly in UI)
+- All legacy leftovers removed, 100% test suite passing (79 unit tests), ruff and build clean
+
 ## Business Use Case — ProcureGuard Ops
 An employee submits a natural-language purchase request. The agent:
 1. Extracts entities (vendor, qty, price, cost center, deadline, PII flag)
@@ -148,7 +155,7 @@ An employee submits a natural-language purchase request. The agent:
 | 7 | React frontend (Cloudflare Pages) | ✅ COMPLETE |
 | 8 | Evaluation, observability & CI | ✅ COMPLETE |
 | 9 | Docker, deployment & production hardening | ✅ COMPLETE |
-| 10 | Demo polish & documentation | ← **CURRENT** |
+| 10 | Demo polish & documentation | ✅ COMPLETE |
 
 ### Phase 0 — What's Done ✅
 - All `src/averon/` modules created (config, db, api, schemas, llm, retrieval, tools, planner, verification, approval, orchestration)

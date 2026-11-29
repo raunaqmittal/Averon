@@ -307,4 +307,4 @@ ERS = 0.25·S_ret + 0.25·S_tool + 0.20·S_det + 0.20·S_ground + 0.10·S_schema
 | 7 | React frontend (Cloudflare Pages) | ✅ **COMPLETE** |
 | 8 | LangSmith observability, ProcureBench-35 eval suite & CI | ✅ **COMPLETE** |
 | 9 | Docker, deployment & production hardening | ✅ **COMPLETE** |
-| 10 | Demo polish & documentation | ← **CURRENT** |
+| 10 | Demo polish & documentation | ✅ **COMPLETE** |

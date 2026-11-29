@@ -142,7 +142,7 @@ def main() -> None:
         sys.exit(1)
 
     display = url[: url.find("@") + 1] + "***" if "@" in url else url[:40]
-    print(f"Averon -- Seed Database")
+    print("Averon -- Seed Database")
     print(f"Target: {display}\n")
 
     loop = asyncio.SelectorEventLoop(selectors.SelectSelector())

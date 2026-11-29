@@ -9,6 +9,7 @@ interface Props {
 
 export default function ApprovalPage({ workflowId, onDone }: Props) {
   const [note, setNote] = useState("");
+  const [editQty, setEditQty] = useState("");
   const [rejectReason, setRejectReason] = useState("");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
@@ -18,7 +19,19 @@ export default function ApprovalPage({ workflowId, onDone }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const res = await approveWorkflow(workflowId, undefined, note || undefined);
+      const editedArgs: Record<string, unknown> = {};
+      if (editQty.trim()) {
+        const parsed = parseInt(editQty, 10);
+        if (!isNaN(parsed) && parsed > 0) {
+          editedArgs.quantity = parsed;
+        }
+      }
+
+      const res = await approveWorkflow(
+        workflowId,
+        Object.keys(editedArgs).length > 0 ? editedArgs : undefined,
+        note || undefined
+      );
       setResult(res.final_packet);
       onDone();
     } catch (err: unknown) {
@@ -69,9 +82,18 @@ export default function ApprovalPage({ workflowId, onDone }: Props) {
         placeholder="Add a comment before approving…"
       />
 
+      <label>Edit Approved Quantity (optional — e.g. reduce to 15 for Demo Scenario 2)</label>
+      <input
+        type="number"
+        value={editQty}
+        onChange={(e) => setEditQty(e.target.value)}
+        placeholder="Override quantity (optional)"
+        style={{ marginBottom: 16 }}
+      />
+
       <div style={{ display: "flex", gap: 10, marginBottom: 24 }}>
         <button className="btn btn-success" onClick={handleApprove} disabled={loading}>
-          {loading ? "Processing…" : "✓ Approve"}
+          {loading ? "Processing…" : editQty.trim() ? `✓ Approve with Edited Qty (${editQty})` : "✓ Approve"}
         </button>
       </div>
 
