@@ -1,6 +1,6 @@
 # Averon
 
-> **Production-Ready Agentic AI Procurement, Vendor Approval & Budget Verification Service**
+> **Agentic AI Procurement, Vendor Approval & Budget Verification Service (ProcureGuard Ops)**
 
 Averon is a stateful agentic AI workflow service engineered to automate enterprise procurement intake, vendor compliance, and budget verification with multi-step reasoning, deterministic arithmetic verification, hybrid enterprise retrieval, and durable human-in-the-loop (HITL) approval gates.
 
@@ -8,70 +8,70 @@ Averon is a stateful agentic AI workflow service engineered to automate enterpri
 
 ## Architecture & Technology Stack
 
-| Component | Technology | Responsibility |
+| Component | Technology | Implementation Status |
 |---|---|---|
-| **Language & Environment** | Python 3.13.6 · uv | Modern Python runtime with strict typing and src layout (`src/averon/`). |
-| **Backend API** | FastAPI + Uvicorn | Async REST API running on Render Free (512 MB RAM ceiling), supporting async job submission and RFC 7807 error envelopes. |
-| **Agent Orchestration** | **LangGraph 1.x** | **In-process stateful agent execution.** Orchestrates the DAG workflow graph, conditional routing, recursion limits, and durable HITL pause/resume via `interrupt()`. |
-| **LLM Gateway** | **LiteLLM SDK** | **Unified provider routing.** Routes model calls across Groq (primary reasoning), Gemini (cross-family verification), and OpenRouter (fallback) with exponential backoff retries. |
-| **Database & Vector Search** | **Neon Serverless Postgres** | **Unified operational & retrieval persistence.** Stores application state, LangGraph `AsyncPostgresSaver` checkpoints, mock ERP tables, and pgvector embeddings (`halfvec(768)`) with `tsvector` full-text search. |
-| **Retrieval Engine (RAG)** | Hybrid pgvector + tsvector | Reciprocal Rank Fusion (SQL RRF) combining semantic vector similarity and BM25 lexical rank, validated by Corrective RAG (CRAG) grading. |
-| **Tracing & Evaluation** | **LangSmith** | **External observability and evaluation.** End-to-end execution span tracing (`@traceable`), token accounting, latency tracking, ablation experiments, and benchmark evaluation (ProcureBench-35). |
-| **Frontend UI** | React + Vite | Single-page application hosted on Cloudflare Pages ($0). |
+| **Language & Environment** | Python 3.13.6 · uv 0.11.6 | Active (`src/averon/` src-layout) |
+| **Backend API** | FastAPI + Uvicorn | `health`, `workflows`, `approvals` routes implemented (`documents` route is still a placeholder) |
+| **Agent Orchestration** | **LangGraph 1.x** | `StateGraph` DAG execution, conditional routing, durable `interrupt_before=["post_approval_node"]` |
+| **LLM Gateway** | **LiteLLM SDK** | Provider-agnostic routing across Groq (primary/fast fallback) and Gemini (verifier) with exponential backoff retries |
+| **Database & Vector Search** | **Neon Serverless Postgres** | Relational tables, `pgvector` embeddings (`halfvec(768)`) + `tsvector` full-text search, Neon project configured (`.neon`) |
+| **Retrieval Engine (RAG)** | Hybrid `pgvector` + `tsvector` | Reciprocal Rank Fusion (SQL RRF) combining semantic cosine distance and BM25 rank, validated by CRAG grading |
+| **Tracing & Evaluation** | **LangSmith** + ProcureBench-35 | Optional `@traceable` span decorator in `gateway.py` (`LANGSMITH_TRACING=true`); 35 benchmark cases in `evals/procurebench/cases.json` |
+| **Frontend UI** | React 18 + TypeScript + Vite | SPA in `frontend/` using plain CSS and native `fetch()`, Cloudflare Pages config (`wrangler.toml`, `_redirects`) |
 
 ---
 
 ## Core Invariants & Safety Rules
 
-1. **Strict LangGraph vs. LangSmith separation:** LangGraph is the active in-process agent execution framework; LangSmith is the external telemetry and evaluation harness (Phase 8).
-2. **Deterministic arithmetic:** All financial calculations, currency conversions, and budget verifications are executed in Python `Decimal`. LLMs are never trusted for mathematical calculation.
-3. **Deterministic risk classification:** Risk tiers (Tier 0: Auto-approve ≤ $500; Tier 1: Manager approval ≤ $5,000; Tier 2: Finance sign-off) are computed in pure Python rules over verified database records—never by an LLM.
-4. **Cross-family verification:** Primary planning and recommendations (Groq LLaMA models) are verified by an independent model family (Gemini) to eliminate same-model self-preference bias.
-5. **Durable HITL governance:** Mutating tools (e.g., purchase order creation) are strictly invoked *after* durable human approval and are protected by `UNIQUE(idempotency_key)` constraints.
-6. **Modern Google SDK:** Google officially deprecated `google-generativeai` in favor of the unified `google-genai` SDK (`from google import genai`).
+1. **Strict LangGraph vs. LangSmith separation:** LangGraph runs the in-process stateful workflow (`StateGraph`, `interrupt()`); LangSmith provides optional external telemetry (`@traceable`).
+2. **Deterministic arithmetic:** Core financial calculations, currency conversions, and budget sufficiency checks run in Python `Decimal` (`math_engine.py` + `deterministic.py`).
+3. **Deterministic risk classification:** Risk tiers (Tier 0: Auto-approve ≤ $500; Tier 1: Manager approval ≤ $5,000; Tier 2: Finance sign-off) are computed in pure Python rules (`RiskEngine`) — never by an LLM.
+4. **Cross-family verification:** Primary planning and claims (Groq LLaMA models) are verified by an independent model family (Gemini) to eliminate same-model self-preference bias.
+5. **Durable HITL governance:** Mutating tools (`create_purchase_order`) run strictly in `post_approval_node` *after* human approval and enforce `UNIQUE(idempotency_key)` in PostgreSQL.
+6. **Modern Google SDK:** Uses the unified `google-genai` SDK (`from google import genai`) rather than deprecated `google-generativeai`.
 
 ---
 
-## Implementation Status
+## Current Repository Status (Verified 2026-12-14)
 
-| Phase | Description | Status |
+All 10 phases have been built out in the codebase. Below is the verified live status of each area:
+
+| Area | Current Status | Details |
 |---|---|---|
-| **Phase 0** | Environment & Repository Setup | ✅ **COMPLETE** (20/20 unit tests) |
-| **Phase 1** | Knowledge Documents & RAG Pipeline (pgvector + BM25 RRF + CRAG) | ✅ **COMPLETE** (20/20 unit tests) |
-| **Phase 2** | LLM Gateway & Provider Fallback Chain (LiteLLM) | ✅ **COMPLETE** (28/28 unit tests) |
-| **Phase 3** | Tool Registry & External Integrations (Vendor, Budget, FX, PO) | ✅ **COMPLETE** (41/41 unit tests) |
-| **Phase 4** | Planner & Intent Extractor (DAG Planning) | ✅ **COMPLETE** (53/53 unit tests) |
-| **Phase 5** | LangGraph Orchestration (StateGraph, HITL interrupt/resume) | ✅ **COMPLETE** (58/58 unit tests) |
-| **Phase 6** | Verification, Risk Engine & Security (Decimal Math, Gemini Grounding, ERS) | ✅ **COMPLETE** (79/79 unit tests) |
-| **Phase 7** | React Frontend & API Endpoints (Vite SPA + Tailwind) | ✅ **COMPLETE** (Vite production build clean) |
-| **Phase 8** | Evaluation Suite, Observability & CI (ProcureBench-35, Ablations, LangSmith) | ✅ **COMPLETE** (35 eval cases, 2 ablations, CI) |
-| **Phase 9** | Docker, Deployment & Production Hardening | ✅ **COMPLETE** (Dockerfile, render.yaml, wrangler) |
-| **Phase 10**| Demo Polish & Comprehensive Documentation | ✅ **COMPLETE** (Interactive demo, guides, 100% sign-off) |
+| **Unit Tests** | ✅ **92/92 Passing** | `uv run pytest tests/unit/ -v` passes all 92 tests (`-m unit` runs 79; 13 tests in `test_orchestration.py` lack the `@pytest.mark.unit` marker). |
+| **Ruff Lint** | ✅ **Clean** | `uv run ruff check src/ tests/ evals/ scripts/` passes with 0 errors. |
+| **Frontend Build** | ✅ **Clean** | `cd frontend && npm run build` (`tsc && vite build`) compiles cleanly into `frontend/dist/`. |
+| **Demo CLI** | ✅ **Offline Works** | `uv run python scripts/demo.py` runs all 3 canonical scenarios in offline simulation mode. |
+| **Mypy Type Check** | ❌ **14 Errors** | `uv run mypy src/averon/ --ignore-missing-imports` fails on 14 errors across 5 files (`store.py`, `embedder.py`, `extractor.py`, `dag_planner.py`, `nodes.py`). |
+| **Live Runtime Wiring** | ⚠️ **Fixes Needed** | `extractor.py` & `dag_planner.py` call `LLMGateway.complete()` with mismatched kwargs/return unpacking; `nodes.py` has arg mismatches with `retrieval/` and `ToolRegistry.call()`. |
+| **Eval Runners** | ⚠️ **Fixes Needed** | `evals/run_eval.py` and `evals/ablations.py` need field/import alignment (`cases.json` schema, `/api/v1/workflows/{id}`, `averon.retrieval`, `.math_ok`) before live runs; `evals/reports/` has no generated reports yet. |
+| **Remaining Stubs** | ⚠️ **Pending** | `api/routes/documents.py`, `approval/approval_service.py`, `tools/notifier.py`, and empty test packages (`tests/integration/`, `tests/workflow/`, `tests/fault_injection/`). |
+
+See [`Docs/progress.md`](Docs/progress.md) for the full phase-by-phase breakdown and line-level issue tracking.
 
 ---
 
 ## Quickstart
 
 ```bash
-# 1. Install dependencies
+# 1. Install backend dependencies
 uv sync
 
-# 2. Run unit tests (79 unit tests, no external services required)
-uv run pytest tests/unit/ -v -m unit
+# 2. Run all unit tests (mocked — no live APIs required)
+uv run pytest tests/unit/ -v
 
-# 3. Check linting and formatting
-uv run ruff check src/ tests/ evals/
+# 3. Check linting
+uv run ruff check src/ tests/ evals/ scripts/
 
-# 4. Start local development server
+# 4. Run offline multi-scenario demo showcase
+uv run python scripts/demo.py
+
+# 5. Start local backend API server (Windows SelectorEventLoop)
+uv run python -m averon.api.main
+# Or on Linux/Mac:
 uv run uvicorn averon.api.main:app --reload --port 8000
 
-# 5. Run evaluation benchmark suite (ProcureBench-35)
-uv run python evals/run_eval.py --api-url http://localhost:8000 --suite procurebench
-
-# 6. Run ablation studies (Retrieval & Verification)
-uv run python evals/ablations.py
-
-# 7. Start React frontend
+# 6. Start React frontend
 cd frontend
 npm install
 npm run dev
@@ -81,8 +81,11 @@ npm run dev
 
 ## Documentation
 
-Detailed architectural specifications and development progress are maintained in:
-- [`Docs/Project_Requirements.md`](Docs/Project_Requirements.md) — Comprehensive functional and operational requirements specification.
-- [`Docs/context.md`](Docs/context.md) — Single source of truth for architectural context, configuration, and design rules.
-- [`Docs/progress.md`](Docs/progress.md) — Phase-by-phase implementation progress and milestones.
-- [`CLAUDE.md`](CLAUDE.md) — Developer context and critical design rules.
+- [`Docs/Project_Requirements.md`](Docs/Project_Requirements.md) — Functional and operational requirements specification.
+- [`Docs/context.md`](Docs/context.md) — Architecture, directory layout, env vars, and design rules.
+- [`Docs/progress.md`](Docs/progress.md) — Phase-by-phase progress, verification logs, and verified known issues.
+- [`Docs/deployment.md`](Docs/deployment.md) — Render, Neon, Cloudflare Pages, and Docker Compose deployment guide.
+- [`Docs/demo_walkthrough.md`](Docs/demo_walkthrough.md) — Presentation walkthrough, 3 scenarios, and examiner Q&A.
+- [`requirements.md`](requirements.md) — Concise requirements overview.
+- [`CLAUDE.md`](CLAUDE.md) — AI developer context and critical design rules.
+- [`frontend/README.md`](frontend/README.md) — Frontend stack and Cloudflare Pages build guide.

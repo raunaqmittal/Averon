@@ -1,38 +1,37 @@
 # Averon — AI Assistant Context
 
 ## What is Averon?
-Averon is a **production-grade agentic AI workflow service** for Procurement, Vendor Approval, and Budget Verification. It demonstrates every requirement in the project statement:
-- Multi-step agentic reasoning (LangGraph StateGraph)
-- Enterprise knowledge retrieval (hybrid pgvector + tsvector RAG with CRAG grading)
-- External tool/API invocation (vendor DB, budget DB, FX rate API, PO creation)
-- Human-in-the-loop approval (durable LangGraph interrupt() + PostgreSQL checkpoint)
-- Hallucination verification (deterministic Python + cross-family Gemini judge)
-- Evaluation metrics & tracing (ProcureBench-35 + LangSmith [planned])
-- Failure handling (retry/backoff, LiteLLM provider failover, circuit breakers)
-- Production deployment ($0: Render Free + Neon Free + Cloudflare Pages)
+Averon is an agentic AI workflow service for **Procurement, Vendor Approval, and Budget Verification** (ProcureGuard Ops). It implements:
+- Multi-step agentic reasoning (LangGraph `StateGraph` DAG planning & execution)
+- Enterprise knowledge retrieval (hybrid `pgvector` + `tsvector` SQL RRF with CRAG grading)
+- External tool/API invocation (vendor DB, budget DB, FX rate API, idempotent PO creation)
+- Human-in-the-loop approval (durable LangGraph `interrupt_before=["post_approval_node"]` + PostgreSQL checkpointing)
+- Two-layer hallucination verification (deterministic Python `Decimal` math + cross-family Gemini judge)
+- Evaluation & tracing (ProcureBench-35 dataset + ablation scripts in `evals/`, optional LangSmith `@traceable`)
+- Production deployment blueprint ($0 target stack: Render Free + Neon Free + Cloudflare Pages)
 
 ## Stack
-| Layer | Technology |
-|---|---|
-| Language | Python 3.13.6 · uv 0.11.6 |
-| Backend | FastAPI + Uvicorn (1 async worker) |
-| Agent Orchestration | LangGraph 1.x (single stateful agent, conditional routing, HITL interrupt/resume) |
-| Tracing & Observability | LangSmith (planned — replaces Langfuse; OTel tracing & evaluation datasets) |
-| LLM Routing | LiteLLM SDK → Groq (primary) + Gemini (verifier) + OpenRouter (fallback) |
-| Database | Neon Serverless Postgres + pgvector (halfvec) + tsvector |
-| RAG | pgvector HNSW + tsvector GIN, SQL RRF, CRAG grading |
-| Auth | Bearer API key (env-configured, dev bypass when empty) |
-| Evaluation | ProcureBench-35 + LangSmith eval suite [planned] |
-| Frontend | React + Vite → Cloudflare Pages |
-| Packaging | uv + pyproject.toml (src layout) |
+| Layer | Technology | Current Implementation Status |
+|---|---|---|
+| Language | Python 3.13.6 · uv 0.11.6 | Active (`src/averon/` src-layout) |
+| Backend | FastAPI + Uvicorn | Implemented (`health`, `workflows`, `approvals`; `documents` placeholder) |
+| Agent Orchestration | LangGraph 1.x | Implemented (`state.py`, `nodes.py`, `graph.py`; see Known Gaps for `nodes.py` wiring fixes needed) |
+| Tracing & Observability | LangSmith | Wired in `src/averon/llm/gateway.py` via conditional `@traceable` (`LANGSMITH_TRACING=true`) |
+| LLM Routing | LiteLLM SDK | Implemented in `LLMGateway` (Groq primary/fallback, Gemini verifier, retry/backoff) |
+| Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | Live Neon schema applied (`001_initial_schema.sql`) + seeded (`scripts/seed_db.py`) |
+| RAG | `pgvector` HNSW + `tsvector` GIN, SQL RRF, CRAG grading | Implemented in `src/averon/retrieval/` (`parser`, `chunker`, `embedder`, `store`, `crag`) |
+| Auth | Bearer API key | `verify_api_key()` in `api/middleware.py` (defined; not yet wired into workflow/approval routes) |
+| Evaluation | ProcureBench-35 + ablations | `evals/procurebench/cases.json` (35 cases) written; `run_eval.py` & `ablations.py` need API/schema alignment |
+| Frontend | React 18 + TypeScript + Vite | Implemented (`frontend/`); plain CSS (no Tailwind), builds cleanly (`dist/`), Cloudflare Pages config ready |
+| Packaging | `uv` + `pyproject.toml` | Active (`src` layout) |
 
 ## LLM Models (never hardcode — use `settings.llm_tier_*`)
 | Setting | Default | Used For |
 |---|---|---|
-| `llm_tier_fast` | `groq/llama-3.1-8b-instant` | Intent extraction, quick classification |
+| `llm_tier_fast` | `groq/llama-3.1-8b-instant` | Intent extraction, CRAG chunk grading |
 | `llm_tier_reasoning` | `groq/llama-3.3-70b-versatile` | DAG planning, final synthesis |
 | `llm_tier_verifier` | `gemini/gemini-2.0-flash-lite` | Cross-family hallucination check |
-| `llm_tier_guard` | `groq/llama-prompt-guard-2-86m` | Prompt injection guard |
+| `llm_tier_guard` | `groq/llama-prompt-guard-2-86m` | Prompt injection guard (configured; middleware screening pending) |
 
 ## Project Structure
 ```
@@ -40,174 +39,106 @@ src/averon/           ← Main Python package (src layout)
   config.py           ← Pydantic Settings (single source of env vars)
   logging_config.py   ← Structured JSON logging
   api/                ← FastAPI layer (ONLY module that imports fastapi)
-  schemas/            ← Pydantic v2 data contracts (zero external deps)
-  llm/                ← LiteLLM gateway + versioned prompt templates
-  db/                 ← psycopg3 pool + SQL migrations
+  schemas/            ← Pydantic v2 data contracts
+  llm/                ← LiteLLM gateway (LangSmith @traceable) + prompt templates
+  db/                 ← psycopg3 pool + SQL migrations (001_initial_schema.sql)
   retrieval/          ← RAG pipeline (parser, chunker, embedder, store, crag)
-  tools/              ← External tool registry (erp_db, fx_api, math_engine)
+  tools/              ← External tool registry (registry, erp_db, fx_api, math_engine, notifier [stub])
   planner/            ← Intent extraction + DAG planning
   verification/       ← Deterministic checks + cross-family grounding + ERS
-  approval/           ← Risk engine + approval service
+  approval/           ← Risk engine + approval service [stub]
   orchestration/      ← LangGraph (ONLY module that imports langgraph)
 ```
 
 ## Critical Design Rules — Never Violate These
 
-0. **Coding Convention** When you write code , write simple short humanly codes , dont use un-necessary complex coding style , code should be to the point, because i am a college 4th year student so write code that  is easy to understand for me and do only asked job in optimal short code
+0. **Coding Convention** When you write code, write simple short humanly code, don't use unnecessary complex coding style, code should be to the point, because I am a college 4th year student so write code that is easy to understand and does only the asked job in optimal short code.
 
 1. **No model names in code.** All LLM model strings come from `settings.llm_tier_*`. Groq's free roster changes without notice.
 
-2. **No SQLAlchemy.** Use raw `psycopg3` with parameterized queries. SQL migrations live in `src/averon/db/migrations/`.
+2. **No SQLAlchemy.** Use raw `psycopg3` with parameterized queries (`%s`). SQL migrations live in `src/averon/db/migrations/`.
 
 3. **Risk tier never decided by LLM.** `src/averon/approval/risk_engine.py` computes Tier 0/1/2 from verified DB data using pure Python rules.
 
-4. **All arithmetic in Python `Decimal`.** LLMs cannot do math. `src/averon/verification/deterministic.py`.
+4. **All arithmetic in Python `Decimal`.** LLMs cannot do math. Core precision arithmetic lives in `src/averon/tools/math_engine.py` and checks live in `src/averon/verification/deterministic.py`.
 
 5. **Cross-family verification only.** Groq output is verified by Gemini (not the same Groq model). Never same-model self-checking.
 
-6. **Mutating tools only after `interrupt()`.** All tool calls that write to DB or external APIs must live in `post_approval_node`, never in or before `risk_node`. LangGraph re-executes the interrupted node on resume — a mutating tool before `interrupt()` will run twice.
+6. **Mutating tools only after `interrupt()`.** All tool calls that write to DB or external APIs must live in `post_approval_node`, never in or before `risk_node`. LangGraph re-executes the interrupted node on resume — a mutating tool before `interrupt()` would run twice.
 
-7. **Module boundaries are enforced.** Only `orchestration/` imports `langgraph`. Only `api/` imports `fastapi`. All other modules are pure Python with no framework deps.
+7. **Module boundaries are enforced.** Only `orchestration/` imports `langgraph`. Only `api/` imports `fastapi`. Everything else is pure Python with no framework deps.
 
 8. **Idempotency keys on all mutations.** Every `create_purchase_order` call includes a `UNIQUE(idempotency_key)` constraint. Duplicate calls return the existing PO, never create duplicates.
 
 9. **Never put secrets in LLM context.** API keys, DB URLs, and other secrets stay in env vars. Never injected into prompts.
 
-10. **Free-tier Gemini trains on data.** Only synthetic/redacted data may be sent to free-tier Gemini API. Display "Demo Mode — Synthetic Data Only" notice in UI. Note on SDK: `google-genai` is the modern official Google GenAI SDK; legacy `google-generativeai` is deprecated.
+10. **Free-tier Gemini trains on data.** Only synthetic/redacted data may be sent to free-tier Gemini API. Display "Demo Mode — Synthetic Data Only" notice in UI. SDK note: `google-genai` (`from google import genai`) is active; legacy `google-generativeai` is deprecated.
 
-11. **LangGraph vs. LangSmith distinction.** LangGraph handles runtime agent execution and stateful workflow control flow (nodes, edges, interrupts, Postgres checkpointing). LangSmith handles external tracing, observability spans (`@traceable` in `gateway.py`), and evaluation datasets/benchmarks (`evals/run_eval.py`, `evals/ablations.py`).
-
-### Phase 4 — What's Done ✅
-- `src/averon/planner/extractor.py` — `IntentExtractor` using `tier_fast` model; mandatory field enforcement & clarification questions
-- `src/averon/planner/dag_planner.py` — `DAGPlanner` using `tier_reasoning` model; tool catalog injection, DAG validation, max 8 steps
-- 12 unit tests in `tests/unit/test_planner.py` — all pass (53 total passing)
-
-### Phase 5 — What's Done ✅
-- `src/averon/orchestration/state.py` — `WorkflowState` TypedDict
-- `src/averon/orchestration/nodes.py` — intake, planner, retrieval, executor, risk_node, post_approval_node, finalize_node
-- `src/averon/orchestration/graph.py` — StateGraph assembly, `interrupt_before=["post_approval_node"]`, conditional routing
-- `src/averon/approval/risk_engine.py` — Pure Python deterministic `RiskEngine.classify()` (Tier 0/1/2)
-- 15 unit tests in `tests/unit/test_orchestration.py` — all pass (58 total passing)
-
-### Phase 6 — What's Done ✅
-- `src/averon/verification/deterministic.py` — `DeterministicVerifier`: arithmetic, budget, schema checks (all math in Decimal)
-- `src/averon/verification/grounding.py` — `GroundingVerifier`: cross-family Gemini judge checks Groq claims
-- `verification_node` inserted into LangGraph between `executor_node` and `risk_node`
-- 21 unit tests in `tests/unit/test_verification.py` — all pass (79 total passing)
-
-### Phase 7 — What's Done ✅
-- `src/averon/api/routes/workflows.py` — POST submit, GET status, GET result
-- `src/averon/api/routes/approvals.py` — POST approve, POST reject, GET pending
-- `frontend/` — Full React 18 + Vite + TypeScript SPA with Submit, Status polling, and Approval views + ERS visualization
-- Clean production build: `npm run build` passes with zero errors
-
-### Phase 8 — What's Done ✅
-- `evals/procurebench/cases.json` — 35 curated benchmark cases
-- `evals/run_eval.py` — Async eval runner against live API with automated approval handling and JSON reporting
-- `evals/ablations.py` — Retrieval mode (BM25 vs Vector vs Hybrid RRF) & verification depth ablations
-- `src/averon/llm/gateway.py` — LangSmith `@traceable` wrapper wired
-- `.github/workflows/ci.yml` — Added frontend build job, mypy type checks, lint + unit test matrix
-
-### Phase 9 — What's Done ✅
-- `Dockerfile` — Multi-stage Python 3.13-slim build, non-root user, uv layer caching
-- `.dockerignore` — Excludes dev artifacts, venvs, and secrets
-- `render.yaml` — Blueprint for automated Render Free Web Service deployment
-- `frontend/wrangler.toml` — Cloudflare Pages deployment configuration
-- `Docs/deployment.md` — Step-by-step production runbook ($0 stack)
-- Frontend cold-start resilience: warmup polling banner for Render free-tier sleep cycles
-
-### Phase 10 — What's Done ✅
-- `scripts/demo.py` — Multi-scenario interactive terminal demo runner (scenarios 1, 2, 3)
-- `Docs/demo_walkthrough.md` — Comprehensive project presentation, live walkthrough, and viva defense guide
-- `data/policies/budget_guide.md` — Complete enterprise cost center and budget allocation guide
-- Frontend HITL modification support in `ApprovalPage.tsx` (edit quantity directly in UI)
-- All legacy leftovers removed, 100% test suite passing (79 unit tests), ruff and build clean
+11. **LangGraph vs. LangSmith distinction.** LangGraph handles runtime agent execution and stateful workflow control flow (nodes, edges, interrupts, Postgres checkpointing). LangSmith handles external tracing (`@traceable` in `gateway.py`) and observability spans.
 
 ## Business Use Case — ProcureGuard Ops
-An employee submits a natural-language purchase request. The agent:
+Employee submits a natural-language purchase request. The agent:
 1. Extracts entities (vendor, qty, price, cost center, deadline, PII flag)
 2. Plans a DAG of steps (parallel read-only → sequential dependent → mutating)
 3. Retrieves enterprise policies via hybrid RAG + CRAG grading
 4. Checks live budget and vendor status via SQL tools
-5. Fetches FX rate if multi-currency
+5. Fetches FX rate (`get_fx_rate`) if multi-currency
 6. Verifies arithmetic deterministically + policy claims via cross-family judge
 7. Classifies risk tier (Tier 0: auto-approve; Tier 1/2: human approval required)
 8. Pauses for human reviewer (approve / edit & approve / reject)
 9. Creates PO idempotently if approved
 10. Returns `ProcurementDecisionPacket` with citations, ERS score, full trace
 
-## Three Demo Scenarios (always keep these reproducible)
-1. **Tier 0 Auto-Approve (Happy Path):** 4 Logitech mice at $95/ea from CDW Corp → auto-approved, PO-2026-0891 created, ERS ≥ 0.90
-2. **Tier 2 HITL + Edit:** 20 EuroMetric SaaS seats at €450 (PII flag) → pauses, Finance edits qty to 15, deterministic recalculation, PO-2026-0892 created for $7,323.75
-3. **Multi-Fault Rejection:** ShadowAI Labs retainer, superseded policy claim, vendor HTTP 504, unregistered vendor → Tier 2 pause, human rejects, zero PO created
+## Three Demo Scenarios
+1. **Tier 0 Auto-Approve (Happy Path):** 4 Logitech mice at $95/ea from CDW Corp → auto-approved, PO-2026-0891, ERS ≥ 0.90
+2. **Tier 2 HITL + Edit:** 20 EuroMetric SaaS seats at €450 (PII flag) → pauses, Finance edits qty to 15, deterministic recalculation ($7,323.75), PO-2026-0892
+3. **Multi-Fault Rejection:** ShadowAI Labs retainer ($3,200), superseded policy claim (v1.8), unregistered vendor + tight budget ($50 avail) → Tier 2 pause, human rejects, zero PO created
 
-## Implementation Phases
+## Implementation Status & Known Verification State
 
-| Phase | Description | Status |
-|---|---|---|
-| 0 | Environment & repository setup | ✅ COMPLETE |
-| 1 | Enterprise knowledge documents & RAG pipeline | ✅ COMPLETE |
-| 2 | LLM gateway & provider fallback chain | ✅ COMPLETE |
-| 3 | Tool registry & external integrations | ✅ COMPLETE |
-| 4 | Planner & intent extractor | ✅ COMPLETE |
-| 5 | LangGraph orchestration (full workflow) | ✅ COMPLETE |
-| 6 | Verification, risk engine & security | ✅ COMPLETE |
-| 7 | React frontend (Cloudflare Pages) | ✅ COMPLETE |
-| 8 | Evaluation, observability & CI | ✅ COMPLETE |
-| 9 | Docker, deployment & production hardening | ✅ COMPLETE |
-| 10 | Demo polish & documentation | ✅ COMPLETE |
+All **Phases 0–10** scaffold and core features are complete in code, with **92/92 unit tests passing** and **`ruff` + Vite frontend build clean**. However, **CI type-checking (`mypy`) and live E2E execution still have known wiring/signature gaps** tracked below (see `Docs/progress.md` for line-level details):
 
-### Phase 0 — What's Done ✅
-- All `src/averon/` modules created (config, db, api, schemas, llm, retrieval, tools, planner, verification, approval, orchestration)
-- `math_engine.py` and `reliability_score.py` **fully implemented**
-- 20/20 unit tests passing (`test_config`, `test_ers`, `test_health`, `test_math_engine`)
-- FastAPI app boots: `GET /health` → `{"status":"ok","service":"Averon","version":"0.1.0"}`
-- 177 packages resolved, ruff clean
-
-### Phase 1 — What's Done ✅
-- **Policy docs** in `data/policies/`: `procurement_policy_v2.1.md` (ACTIVE), `procurement_policy_v1.8.md` (SUPERSEDED, old $3,500 threshold), `it_saas_checklist.md`, `preferred_vendors.csv` (11 vendors), `hardware_cap_schedule.md`
-- **`retrieval/parser.py`** — dispatches .md / .pdf / .docx / .csv to right parser
-- **`retrieval/chunker.py`** — section-aware split on `##` headings, 400-token windows, 50-token overlap
-- **`retrieval/embedder.py`** — `GeminiEmbeddingProvider` async batching; `FakeEmbeddingProvider` for tests
-- **`retrieval/store.py`** — `HybridSearchStore`: upsert + SQL RRF hybrid search (pgvector + BM25)
-- **`retrieval/crag.py`** — `CRAGGrader`: LLM grades CORRECT/AMBIGUOUS/INCORRECT + regex temporal conflict detector
-- **`scripts/ingest.py`** — full parse → chunk → embed → store pipeline, idempotent
-- **Migration** — added `UNIQUE INDEX document_chunks_doc_chunk_uniq` for ON CONFLICT upsert
-- Ruff ✅ · 20/20 unit tests ✅
-
-### Phase 2 — What's Done ✅
-- `src/averon/llm/gateway.py` — `LLMGateway.complete()` with LiteLLM routing, retry/backoff, structured output, token accounting, provider fallback guard (`GatewayError` custom exception)
-- 8 unit tests in `tests/unit/test_gateway.py` — all pass
-
-### Phase 3 — What's Done ✅
-- `src/averon/tools/erp_db.py` — `ERPDatabaseTools`: `lookup_vendor()`, `check_budget()`, `create_purchase_order()` (idempotent)
-- `src/averon/tools/fx_api.py` — `FXAPIClient.get_rate()` with live API + seeded fallback + `degraded` flag
-- `src/averon/tools/registry.py` — `TOOL_CATALOG` (5 tools), `ToolRegistry.call()` dispatcher
-- `scripts/seed_db.py` — 6 vendors + 6 budgets seeded to live Neon; all 3 demo scenarios reproducible
-- 13 unit tests in `tests/unit/test_tools.py` — all pass
+| Phase | Description | Status | Notes |
+|---|---|---|---|
+| 0 | Environment & repo setup | ✅ Done | Config, DB pool, schema migration, math engine, ERS |
+| 1 | Enterprise policies & RAG pipeline | ✅ Done | 6 docs in `data/policies/`; `parser`, `chunker`, `embedder`, `store`, `crag` |
+| 2 | LLM gateway & fallback chain | ✅ Done | `LLMGateway.complete()` with LiteLLM + backoff + fallback |
+| 3 | Tool registry & mock ERP integrations | ✅ Done | 5 tools (`lookup_vendor`, `check_budget`, `get_fx_rate`, `compute_total`, `create_purchase_order`); `notifier.py` stub |
+| 4 | Planner & intent extractor | ⚠️ Wiring fix needed | `extractor.py` & `dag_planner.py` call `gateway.complete(system_prompt=..., user_message=...)` instead of `(model, messages)` & 3-tuple return |
+| 5 | LangGraph orchestration | ⚠️ Wiring fix needed | `nodes.py` has constructor/arg mismatches calling `retrieval` classes & `ToolRegistry.call()` |
+| 6 | Verification, risk engine & security | ✅ Core / ⚠️ Stubs | `RiskEngine`, `DeterministicVerifier`, `GroundingVerifier` implemented; `ApprovalService` is stub |
+| 7 | React frontend & API routes | ✅ Done | `health`, `workflows`, `approvals` implemented; `documents.py` placeholder; plain CSS frontend builds cleanly |
+| 8 | Evaluation, observability & CI | ⚠️ Fixes needed | `cases.json` (35 cases) & LangSmith `@traceable` done; `mypy` has 14 errors failing CI; `run_eval.py` & `ablations.py` need schema/import alignment |
+| 9 | Docker, deployment & hardening | ✅ Ready to deploy | `Dockerfile`, `.dockerignore`, `render.yaml`, `docker-compose.yml`, `wrangler.toml`, `Docs/deployment.md` ready |
+| 10 | Demo polish & documentation | ✅ Done | `scripts/demo.py` (offline simulation works; `--live` needs Phase 4/5/8 wiring fixes), `Docs/demo_walkthrough.md` |
 
 ## Common Commands
 ```bash
 # Install dependencies
 uv sync
 
-# Run development server
+# Start dev server (Windows — uses SelectorEventLoop for psycopg3 compat)
+uv run python -m averon.api.main
+# Or Linux/Mac:
 uv run uvicorn averon.api.main:app --reload --port 8000
 
-# Run database migrations
+# Start frontend
+cd frontend
+npm install
+npm run dev
+
+# Run all unit tests (92 tests total; 79 marked -m unit, 13 unmarked in test_orchestration.py)
+uv run pytest tests/unit/ -v
+
+# Lint + typecheck
+uv run ruff check src/ tests/ evals/ scripts/
+uv run mypy src/averon/ --ignore-missing-imports
+
+# DB migrations, seeding & policy ingestion
 uv run python scripts/migrate.py
-
-# Run tests (unit only — no live APIs)
-uv run pytest tests/unit/ -v -m unit
-
-# Lint + format
-uv run ruff check src/ tests/
-uv run ruff format src/ tests/
-
-# Ingest policy documents
-uv run python scripts/ingest.py --file data/policies/procurement_policy_v2.1.md
-
-# Seed mock ERP data
 uv run python scripts/seed_db.py
-```
+uv run python scripts/ingest.py
 
+# Offline demo CLI showcase
+uv run python scripts/demo.py --scenario 1
+```
