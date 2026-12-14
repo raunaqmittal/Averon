@@ -39,7 +39,7 @@ The original Phases 0–10 scaffold could not start or complete a workflow. A 17
 
 | Area | Current Status | Details |
 |---|---|---|
-| **Tests** | ✅ **309 passing** | 148 unit, 28 integration, 99 workflow, 34 security. Integration, workflow and security suites run the real app, graph, tools and SQL against a local pgvector Postgres; only the LLM, embedding API and FX HTTP call are faked. |
+| **Tests** | ✅ **354 passing** | 148 unit, 28 integration, 99 workflow, 79 security. Integration, workflow and security suites run the real app, graph, tools and SQL against a local pgvector Postgres; only the LLM, embedding API and FX HTTP call are faked, and a network guard blocks any outside connection. |
 | **Ruff / Mypy** | ✅ **Clean / 0 errors** | `uv run ruff check src/ tests/ evals/ scripts/` and `uv run mypy src/averon/ --ignore-missing-imports`. |
 | **End-to-end workflow** | ✅ **Works locally** | Submit → extract → plan → retrieve → tools → verify → risk → (approval) → PO → packet, with rows in `workflow_runs`, `approval_requests`, `audit_logs`, `purchase_orders`. |
 | **HITL** | ✅ **Works locally** | Approve, reject, quantity edit with full re-check, re-approval when an edit raises the tier, restart recovery. |

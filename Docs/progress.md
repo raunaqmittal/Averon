@@ -11,12 +11,14 @@ The Phase 0–10 sections further down record how the scaffold was built. An aud
 ### Verified now (2026-12-15)
 
 ```
-uv run pytest tests/ -q                           ✅  309 passed  (148 unit · 28 integration · 99 workflow · 34 security)
+uv run pytest tests/ -q                           ✅  354 passed  (148 unit · 28 integration · 99 workflow · 79 security)
 uv run ruff check src/ tests/ evals/ scripts/     ✅  All checks passed
 uv run mypy src/averon/ --ignore-missing-imports  ✅  Success: no issues found in 59 source files
 ```
 
-Integration, workflow and security tests run the real app, graph, checkpointer, tools and SQL against a local `pgvector/pgvector:pg16` database (`averon_test`, port 5433). Only three external services are faked: the LLM (`FakeGateway`), the embedding API (`FakeEmbeddingProvider`) and the FX HTTP call (pinned rate). A test-wide guard fails any test that tries to reach a real LLM.
+Integration, workflow and security tests run the real app, graph, checkpointer, tools and SQL against a local `pgvector/pgvector:pg16` database (`averon_test`, port 5433). Only three external services are faked: the LLM (`FakeGateway`), the embedding API (`FakeEmbeddingProvider`) and the FX HTTP call (pinned rate).
+
+A network guard in `tests/conftest.py` allows connections to this machine only. It blocks name lookups, Python socket connects and the Windows proactor path, and fails the test on any attempt — including one the application swallowed. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows; not yet run on Linux CI.
 
 **Not verified:** any real LLM call, anything on Neon, the deployed stack, the frontend against the new API.
 
@@ -62,7 +64,7 @@ Integration, workflow and security tests run the real app, graph, checkpointer, 
 | 🟠 | Lexical search ANDs every query word (rarely matches); HNSW index is commented out; CRAG makes one LLM call per chunk; query embeddings use the document task type. | 9 |
 | 🟠 | Rate limits, token budget and the prompt-injection guard are configured but unused. A valid key can submit without limit. | 10 |
 | 🟠 | Verification has only been exercised with a scripted LLM. How often a real model writes unsupported claims, or how often the real verifier is unavailable (each sends a small purchase to a human), is unmeasured. | 11 / 16 |
-| 🟠 | No API-key management: keys are created only by `seed_db.py`; there is no rotation, expiry or revocation endpoint (deactivate a user in SQL). No lockout or throttling of failed key attempts. | not scheduled |
+| 🟠 | No API-key management: keys are created only by `seed_db.py` (minimum 32 characters, enforced by `new_key_hash()`); there is no rotation, expiry or revocation endpoint (deactivate a user in SQL). No lockout or throttling of failed key attempts. | not scheduled |
 | 🟠 | Seed data lacks vendors that the policy CSV and ProcureBench reference (Zoom, Slack, Adobe, Google); `budget_guide.md` is not in the ingest registry. | 10 |
 | 🟠 | `evals/run_eval.py` and `evals/ablations.py` are not runnable; `evals/reports/` is empty. | 11 |
 | 🟠 | CI has no Postgres service, runs only `-m unit`, and does not lint `evals/` or `scripts/`. | 12 |
@@ -418,9 +420,9 @@ These numbers are kept for the record. The current snapshot and the open issue l
 | `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification`, `test_verification_step8` | 148 | nothing |
 | `tests/integration/` | `test_db_setup`, `test_startup`, `test_purchase_orders` | 28 | local Postgres |
 | `tests/workflow/` | `test_graph_execution`, `test_approval_flow`, `test_persistence`, `test_budget_and_edits`, `test_verification_flow` | 99 | local Postgres |
-| `tests/security/` | `test_auth` | 34 | local Postgres |
+| `tests/security/` | `test_auth`, `test_network_guard` | 79 | local Postgres |
 | `tests/fault_injection/` | — | 0 | (planned) |
-| **Total** | | **309** | |
+| **Total** | | **354** | |
 
 Existing tests changed during hardening (none were loosened):
 - `test_planner.py` — all tests now build a real `LLMGateway` and fake only the network call.
@@ -428,3 +430,4 @@ Existing tests changed during hardening (none were loosened):
 - `test_tools.py` — two mock-cursor PO tests removed and replaced by real-database tests in `tests/integration/test_purchase_orders.py`.
 - `test_verification.py` (Step 8) — `test_verify_llm_error_returns_perfect_score` → `test_verify_llm_error_fails_closed` and `test_verify_empty_summary_skips_llm` now expect 0.0 instead of 1.0 (the fail-open behaviour was removed on purpose); `test_verification_node_happy_path` fakes the new synthesis step and asserts more.
 - Workflow tests (Step 7) — decisions are applied as an authenticated test reviewer; the HTTP test client signs in as the FINANCE test user.
+- `test_auth.py` (pre-Step-9 cleanup) — the hard-coded `test_route_inventory_is_exactly_what_we_protect` was replaced by `test_every_api_operation_requires_a_key`, which reads the operations from the running app, after auth moved onto the routers.

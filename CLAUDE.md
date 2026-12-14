@@ -22,6 +22,19 @@ If a proposed change adds significant complexity, explain why it is necessary be
 
 Never trade essential security, validation, reliability or test coverage for fewer lines of code.
 
+### Working Rules (apply to every task)
+
+1. **Scope:** do only the current roadmap step. Note anything else you find; do not fix it.
+2. **Reuse first:** put code in an existing module. A new file or dependency needs a one-line reason in the report.
+3. **One rule, one place:** do not copy a business rule or constant into a second module.
+4. **No unrelated refactoring.**
+5. **Tests:** test behaviour, one test per distinct behaviour, at the lowest level that proves it. Never weaken a test or a security control to make something pass.
+6. **No external calls in tests** (LLM, embeddings, FX, LangSmith, Neon). Connections to localhost (the test Postgres) are allowed. Fake at the gateway; the suite's network guard blocks the rest. A live test must be marked `live` and approved first.
+7. **Secrets:** never print, log or return secrets, credentials or connection strings. Never read `.env`.
+8. **Subagents** only for large, independent work. Do not re-explore code already read.
+9. **Docs:** update only documentation that has become inaccurate or that the task explicitly asks for.
+10. **Reports:** short and plain — what changed and why, test evidence, limits, unverified claims.
+
 ## Stack
 | Layer | Technology | Current Implementation Status |
 |---|---|---|
@@ -76,7 +89,7 @@ src/averon/           ← Main Python package (src layout)
 
 5. **Cross-family verification only.** Groq output is verified by Gemini (not the same Groq model). Never same-model self-checking. Verification **fails closed**: a verifier error, timeout, malformed reply or unsupported claim blocks auto-approval — never score an unverified claim as supported.
 
-   **Auth is mandatory.** Every route under `/api/v1` must depend on `CurrentUser` or `Reviewer` (`api/dependencies.py`). `tests/security/test_auth.py` holds the route inventory and fails if a route is added without updating it. Never add an "auth disabled" mode, and never return exception text in an error body.
+   **Auth is mandatory.** Auth sits on the routers (`dependencies=[Depends(current_user)]`, or `reviewer` for approvals), so every route under `/api/v1` is protected by default; add new routes to an existing router or give a new router the same dependency. `tests/security/test_auth.py` checks every operation in the app's OpenAPI schema. API keys must be at least 32 characters (`new_key_hash()` in `db/users.py`). Never add an "auth disabled" mode, and never return exception text in an error body.
 
 6. **Mutating tools only after `interrupt()`.** All tool calls that write to DB or external APIs must live in `post_approval_node`, never in or before `risk_node`. Tier 1/2 pause in `approval_gate_node`, which calls `interrupt()` and nothing else: LangGraph re-executes the interrupted node on resume, so that node must stay free of side effects. Tier 0 routes straight from `risk_node` to `post_approval_node`. Resume only through `resume_with_decision()` in `orchestration/graph.py`.
 
@@ -112,7 +125,7 @@ Employee submits a natural-language purchase request. The agent:
 
 **Hardening roadmap Steps 0–8 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
 
-**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **309 tests pass** (148 unit, 28 integration, 99 workflow, 34 security); `ruff` clean; `mypy` 0 errors.
+**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **354 tests pass** (148 unit, 28 integration, 99 workflow, 79 security); `ruff` clean; `mypy` 0 errors.
 
 | Roadmap step | What it delivered | Status |
 |---|---|---|
@@ -135,7 +148,7 @@ Employee submits a natural-language purchase request. The agent:
 - Rate limits and the prompt-injection guard are configured but unused (Step 10).
 - No real LLM call has been made by the new code paths; nothing is deployed; migrations 002 and 003 are not on Neon and no users are seeded there.
 - The frontend sends no API key (every call returns 401) and does not know the `AWAITING_CLARIFICATION` status (Step 14).
-- Tests must never reach any external service. `tests/conftest.py` installs a network guard (localhost only) that fails a test on any outside connection attempt, even a swallowed one. Fake the gateway (`FakeGateway`) instead.
+- Tests must never reach any external service. `tests/conftest.py` installs a network guard (localhost only) that fails a test on any outside connection attempt, even a swallowed one. Fake the gateway (`FakeGateway`) instead. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows; not yet run on Linux CI.
 
 ## Common Commands
 ```bash
@@ -154,7 +167,7 @@ npm run dev
 
 # Tests need a local pgvector Postgres on port 5433 (integration + workflow suites):
 #   PowerShell: $env:AVERON_DB_PORT = "5433"; docker compose up db -d
-uv run pytest tests/ -v          # all 309 tests
+uv run pytest tests/ -v          # all 354 tests
 
 # Unit tests only (no database needed)
 uv run pytest tests/unit/ -v
