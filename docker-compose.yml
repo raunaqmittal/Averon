@@ -15,7 +15,8 @@ services:
       POSTGRES_USER: averon
       POSTGRES_PASSWORD: averon
     ports:
-      - "5432:5432"
+      # Set AVERON_DB_PORT=5433 if a local Postgres already uses 5432
+      - "${AVERON_DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

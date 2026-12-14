@@ -6,8 +6,7 @@ Run: uvicorn averon.api.main:app --host 0.0.0.0 --port 8000 --reload
 
 Lifespan manages:
 - Database connection pool (psycopg3 AsyncConnectionPool)
-- Future: LangGraph AsyncPostgresSaver setup (Phase 5)
-- Future: Langfuse OTel initialization (Phase 8)
+- LangGraph graph + AsyncPostgresSaver checkpointer (stored on app.state.graph)
 """
 
 import logging
@@ -44,10 +43,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 2. Initialize database connection pool
     await create_pool()
 
-    # 3. Set up LangGraph checkpoint table (Phase 5)
+    # 3. Build the LangGraph graph with a durable Postgres checkpointer.
+    #    Routes read it from app.state.graph (see api/dependencies.py).
     from averon.orchestration.graph import setup_checkpointer  # noqa: PLC0415
 
-    await setup_checkpointer()
+    app.state.graph, checkpoint_pool = await setup_checkpointer()
 
     # 4. LangSmith tracing already activated via env vars — no SDK init needed.
     #    Set LANGSMITH_TRACING=true + LANGSMITH_API_KEY in .env to enable.
@@ -58,6 +58,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Shutdown
     logger.info("Shutting down Averon API")
+    await checkpoint_pool.close()
     await close_pool()
 
 

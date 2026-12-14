@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(uv run *)",
+      "Bash(tasklist //FI \"PID eq 7288\")",
+      "Bash(sc query *)",
+      "Read(//c/Program Files/PostgreSQL/**)",
+      "Bash(docker info *)"
+    ]
+  }
+}

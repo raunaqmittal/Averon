@@ -10,8 +10,7 @@ from fastapi import APIRouter, HTTPException
 from langgraph.types import Command
 from pydantic import BaseModel
 
-from averon.api.dependencies import AppSettings
-from averon.orchestration.graph import graph
+from averon.api.dependencies import AppSettings, Graph
 
 router = APIRouter(prefix="/approvals", tags=["Approvals"])
 
@@ -46,6 +45,7 @@ async def approve_workflow(
     workflow_id: str,
     body: ApproveBody,
     settings: AppSettings,
+    graph: Graph,
 ) -> dict:
     """
     Resume a paused workflow with an APPROVED decision.
@@ -78,6 +78,7 @@ async def reject_workflow(
     workflow_id: str,
     body: RejectBody,
     settings: AppSettings,
+    graph: Graph,
 ) -> dict:
     """Reject a pending workflow. No PO is created."""
     config = {"configurable": {"thread_id": workflow_id}, "recursion_limit": 15}

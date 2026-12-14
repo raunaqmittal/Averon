@@ -229,3 +229,111 @@ async def test_token_counts_returned():
 
     assert p_tok == 42
     assert c_tok == 99
+
+
+# ---------------------------------------------------------------------------
+# Structured-output hardening: schema hint, one re-ask, timeout, provider errors
+# ---------------------------------------------------------------------------
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_schema_and_safety_settings_sent_to_llm():
+    """Structured calls include the JSON schema, temperature=0 and a timeout."""
+    mock_fn = AsyncMock(return_value=_make_response(json.dumps({"name": "x", "count": 1})))
+
+    with patch("averon.llm.gateway.acompletion", new=mock_fn):
+        await LLMGateway().complete(
+            model=settings.llm_tier_fast,
+            messages=[{"role": "user", "content": "give me an item"}],
+            response_model=_Item,
+        )
+
+    kwargs = mock_fn.call_args.kwargs
+    assert kwargs["temperature"] == 0
+    assert kwargs["timeout"] > 0
+    assert '"count"' in kwargs["messages"][0]["content"]  # schema hint is the first message
+    assert kwargs["messages"][-1]["content"] == "give me an item"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_bad_json_is_reasked_once_then_succeeds():
+    """First reply is not JSON → gateway re-asks once and returns the valid second reply."""
+    good = _make_response(json.dumps({"name": "laptop", "count": 3}))
+    mock_fn = AsyncMock(side_effect=[_make_response("Sure! Here you go"), good])
+
+    with patch("averon.llm.gateway.acompletion", new=mock_fn):
+        result, _, _ = await LLMGateway().complete(
+            model=settings.llm_tier_fast,
+            messages=[{"role": "user", "content": "give me an item"}],
+            response_model=_Item,
+        )
+
+    assert result == _Item(name="laptop", count=3)
+    assert mock_fn.call_count == 2
+    assert "previous reply was invalid" in mock_fn.call_args.kwargs["messages"][-1]["content"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_wrong_schema_twice_raises_gateway_error():
+    """Valid JSON that does not match the schema, twice → GatewayError after exactly 2 calls."""
+    mock_fn = AsyncMock(return_value=_make_response(json.dumps({"name": "laptop"})))  # no count
+
+    with (
+        patch("averon.llm.gateway.acompletion", new=mock_fn),
+        pytest.raises(GatewayError, match="does not match the schema"),
+    ):
+        await LLMGateway().complete(
+            model=settings.llm_tier_fast,
+            messages=[{"role": "user", "content": "give me an item"}],
+            response_model=_Item,
+        )
+
+    assert mock_fn.call_count == 2  # original + one re-ask, never more
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_timeout_is_retried():
+    """A timed-out call is treated as transient and retried."""
+    from litellm import Timeout
+
+    err = Timeout("timed out", model="x", llm_provider="groq")
+    mock_fn = AsyncMock(side_effect=[err, _make_response("ok")])
+
+    with (
+        patch("averon.llm.gateway.acompletion", new=mock_fn),
+        patch("asyncio.sleep", new=AsyncMock()),
+    ):
+        result, _, _ = await LLMGateway().complete(
+            model=settings.llm_tier_fast,
+            messages=[{"role": "user", "content": "x"}],
+            max_retries=2,
+        )
+
+    assert result == "ok"
+    assert mock_fn.call_count == 2
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_provider_error_wrapped_without_leaking_details():
+    """A non-transient provider error becomes GatewayError and its text is not exposed."""
+    from litellm import AuthenticationError
+
+    err = AuthenticationError("Invalid API key sk-secret-123", llm_provider="groq", model="x")
+    mock_fn = AsyncMock(side_effect=err)
+
+    with (
+        patch("averon.llm.gateway.acompletion", new=mock_fn),
+        pytest.raises(GatewayError) as caught,
+    ):
+        await LLMGateway().complete(
+            model=settings.llm_tier_fast,
+            messages=[{"role": "user", "content": "x"}],
+        )
+
+    assert "sk-secret-123" not in str(caught.value)
+    assert "AuthenticationError" in str(caught.value)
+    assert mock_fn.call_count == 1  # not retried

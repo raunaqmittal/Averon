@@ -8,11 +8,11 @@ GET   /api/v1/workflows/{id}/status   Lightweight status check
 
 import uuid
 from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 
-from averon.api.dependencies import AppSettings
-from averon.orchestration.graph import graph
+from averon.api.dependencies import AppSettings, Graph
 from averon.orchestration.state import WorkflowState
 from averon.schemas.request import WorkflowRequest
 
@@ -23,7 +23,7 @@ router = APIRouter(prefix="/workflows", tags=["Workflows"])
 # Background task: run the LangGraph workflow
 # ---------------------------------------------------------------------------
 
-async def _run_workflow(workflow_id: str, request: WorkflowRequest) -> None:
+async def _run_workflow(graph: Any, workflow_id: str, request: WorkflowRequest) -> None:
     """Run the LangGraph graph in the background and persist the result."""
     initial_state: WorkflowState = {
         "workflow_id": workflow_id,
@@ -63,13 +63,14 @@ async def submit_workflow(
     request: WorkflowRequest,
     background_tasks: BackgroundTasks,
     settings: AppSettings,
+    graph: Graph,
 ) -> dict:
     """
     Submit a new procurement request.
     Returns 202 Accepted with a workflow_id — poll GET /workflows/{id}/status.
     """
     workflow_id = str(uuid.uuid4())
-    background_tasks.add_task(_run_workflow, workflow_id, request)
+    background_tasks.add_task(_run_workflow, graph, workflow_id, request)
     return {
         "workflow_id": workflow_id,
         "status": "RUNNING",
@@ -79,7 +80,7 @@ async def submit_workflow(
 
 
 @router.get("/{workflow_id}/status")
-async def get_workflow_status(workflow_id: str, settings: AppSettings) -> dict:
+async def get_workflow_status(workflow_id: str, settings: AppSettings, graph: Graph) -> dict:
     """
     Lightweight status check — returns current terminal_status from graph state.
     Frontend polls this every 2s while status is RUNNING.
@@ -114,7 +115,7 @@ async def get_workflow_status(workflow_id: str, settings: AppSettings) -> dict:
 
 
 @router.get("/{workflow_id}")
-async def get_workflow_result(workflow_id: str, settings: AppSettings) -> dict:
+async def get_workflow_result(workflow_id: str, settings: AppSettings, graph: Graph) -> dict:
     """
     Return the full ProcurementDecisionPacket for a completed workflow.
     Returns 404 if not found, 202 if still running.

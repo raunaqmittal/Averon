@@ -56,10 +56,10 @@ async def intake_node(state: WorkflowState) -> dict:
         request_text=state["raw_request"],
         department=state.get("department"),
     )
-    extracted = await _extractor.extract(req)
+    extracted, tokens = await _extractor.extract(req)
     return {
         "extracted_request": extracted.model_dump(mode="json"),
-        "total_tokens": state.get("total_tokens", 0),
+        "total_tokens": state.get("total_tokens", 0) + tokens,
     }
 
 
@@ -72,9 +72,10 @@ async def planner_node(state: WorkflowState) -> dict:
     from averon.schemas.request import ExtractedRequest
 
     extracted = ExtractedRequest.model_validate(state["extracted_request"])
-    plan = await _planner.plan(extracted)
+    plan, tokens = await _planner.plan(extracted)
     return {
         "execution_plan": plan.model_dump(mode="json"),
+        "total_tokens": state.get("total_tokens", 0) + tokens,
     }
 
 

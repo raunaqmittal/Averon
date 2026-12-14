@@ -2,7 +2,7 @@
 LLM Gateway — routes all LLM calls through LiteLLM.
 
 Provider chain:
-  - tier_fast / tier_reasoning → Groq (primary) → OpenRouter (fallback on 429/503)
+  - tier_fast / tier_reasoning → Groq
   - tier_verifier              → Gemini only (cross-family; never used as fallback)
   - tier_guard                 → Groq only (prompt injection guard; not routed here)
 
@@ -12,6 +12,8 @@ Design:
   - Fallback: reasoning model exhausts retries → retry once on fast model.
     The verifier model (Gemini) is NEVER used as a fallback.
   - Structured output: pass a Pydantic model class → get back a validated instance.
+    The JSON schema is added to the prompt; a bad reply is re-asked once.
+  - Every call has a timeout and temperature=0 (repeatable output).
   - Returns (result, prompt_tokens, completion_tokens) for token accounting.
   - LangSmith tracing: wraps complete() with @traceable when LANGSMITH_TRACING=true.
     Set LANGSMITH_API_KEY and LANGSMITH_PROJECT=averon in .env to enable.
@@ -22,8 +24,14 @@ import json
 import logging
 import os
 
-from litellm import APIConnectionError, RateLimitError, ServiceUnavailableError, acompletion
-from pydantic import BaseModel
+from litellm import (
+    APIConnectionError,
+    RateLimitError,
+    ServiceUnavailableError,
+    Timeout,
+    acompletion,
+)
+from pydantic import BaseModel, ValidationError
 
 from averon.config import get_settings
 
@@ -58,13 +66,19 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 # Errors that are transient and safe to retry
-_TRANSIENT_ERRORS = (RateLimitError, ServiceUnavailableError, APIConnectionError)
+_TRANSIENT_ERRORS = (RateLimitError, ServiceUnavailableError, APIConnectionError, Timeout)
 # Backoff delays in seconds for each retry attempt (1s, 2s, 4s)
 _BACKOFF = [1, 2, 4]
+# Seconds to wait for one LLM call before treating it as a transient failure
+_TIMEOUT_S = 30
 
 
 class GatewayError(Exception):
     """Raised when all retries and fallbacks are exhausted."""
+
+
+class BadOutputError(GatewayError):
+    """The LLM replied, but not with valid JSON matching the requested schema."""
 
 
 class LLMGateway:
@@ -113,9 +127,34 @@ class LLMGateway:
             result is a Pydantic instance if response_model is set, else a plain string.
 
         Raises:
-            GatewayError: All retries and fallbacks exhausted.
-            ValidationError: LLM returned JSON that doesn't match response_model.
+            GatewayError: All retries and fallbacks exhausted, provider error,
+                          or (BadOutputError) the reply was still invalid after one re-ask.
         """
+        if response_model is None:
+            return await self._complete_once(model, messages, None, max_retries)
+
+        # Structured output: tell the LLM the exact JSON schema we expect
+        schema = json.dumps(response_model.model_json_schema())
+        hint = f"Reply with ONLY a JSON object matching this JSON schema:\n{schema}"
+        messages = [{"role": "system", "content": hint}, *messages]
+
+        try:
+            return await self._complete_once(model, messages, response_model, max_retries)
+        except BadOutputError as exc:
+            # Re-ask once, showing the LLM what was wrong with its reply
+            logger.warning("LLM returned invalid output, re-asking once", extra={"model": model})
+            fix = f"Your previous reply was invalid: {exc}. Reply again with ONLY valid JSON."
+            messages = [*messages, {"role": "user", "content": fix}]
+            return await self._complete_once(model, messages, response_model, max_retries)
+
+    async def _complete_once(
+        self,
+        model: str,
+        messages: list[dict],
+        response_model: type[BaseModel] | None,
+        max_retries: int,
+    ) -> tuple[BaseModel | str, int, int]:
+        """Call the model with retries, then fall back to tier_fast if allowed."""
         # Try the requested model with retries
         result = await self._call_with_retry(model, messages, response_model, max_retries)
         if result is not None:
@@ -153,7 +192,12 @@ class LLMGateway:
         Raises immediately on non-transient errors.
         """
         # Build LiteLLM kwargs
-        kwargs: dict = {"model": model, "messages": messages}
+        kwargs: dict = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0,
+            "timeout": _TIMEOUT_S,
+        }
         if response_model is not None:
             kwargs["response_format"] = {"type": "json_object"}
 
@@ -176,6 +220,17 @@ class LLMGateway:
                 )
                 if attempt < max_retries - 1:
                     await asyncio.sleep(wait)
+
+            except GatewayError:
+                raise  # bad output — handled by complete()
+
+            except Exception as exc:
+                # Non-transient provider error (bad key, unknown model, bad request).
+                # Log the detail, but keep it out of the error message shown to callers.
+                logger.error("LLM provider error", extra={"model": model, "error": str(exc)})
+                raise GatewayError(
+                    f"LLM provider error for model '{model}': {type(exc).__name__}"
+                ) from exc
 
         return None  # all attempts failed transiently
 
@@ -208,14 +263,17 @@ class LLMGateway:
         if response_model is None:
             return raw_content, prompt_tokens, completion_tokens
 
-        # Parse JSON → Pydantic (raises ValidationError on bad output)
+        # Parse JSON → Pydantic. Bad output raises BadOutputError (re-asked once by complete()).
         try:
             data = json.loads(raw_content)
         except json.JSONDecodeError as exc:
-            raise GatewayError(
+            raise BadOutputError(
                 f"LLM returned non-JSON content when structured output was requested. "
                 f"Model: {served_by}. Content preview: {raw_content[:200]!r}"
             ) from exc
 
-        parsed = response_model.model_validate(data)
+        try:
+            parsed = response_model.model_validate(data)
+        except ValidationError as exc:
+            raise BadOutputError(f"JSON does not match the schema: {exc}") from exc
         return parsed, prompt_tokens, completion_tokens

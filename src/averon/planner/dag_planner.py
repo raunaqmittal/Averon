@@ -26,7 +26,7 @@ class DAGPlanner:
 
     Usage:
         planner = DAGPlanner(gateway, registry, settings)
-        plan = await planner.plan(extracted_request)
+        plan, tokens = await planner.plan(extracted_request)
     """
 
     MAX_STEPS = 8
@@ -83,21 +83,24 @@ class DAGPlanner:
                     f"READ_ONLY step '{step.step_id}' appears after a MUTATING step."
                 )
 
-    async def plan(self, request: ExtractedRequest) -> ExecutionPlan:
+    async def plan(self, request: ExtractedRequest) -> tuple[ExecutionPlan, int]:
         """
-        Call the reasoning LLM and return a validated ExecutionPlan.
+        Call the reasoning LLM and return (validated ExecutionPlan, tokens_used).
 
         Raises PlannerError for invalid plans, GatewayError for LLM failures.
         """
         known_tools = {t["name"] for t in self._registry.catalog()}
         user_message = self._build_user_message(request)
 
-        plan: ExecutionPlan = await self._gw.complete(
+        plan, prompt_tokens, completion_tokens = await self._gw.complete(
             model=self._settings.llm_tier_reasoning,
-            system_prompt=PLANNER_SYSTEM_PROMPT,
-            user_message=user_message,
+            messages=[
+                {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
+                {"role": "user", "content": user_message},
+            ],
             response_model=ExecutionPlan,
         )
+        assert isinstance(plan, ExecutionPlan)
 
         # Set total_steps and reset all statuses to PENDING
         plan.total_steps = len(plan.steps)
@@ -105,4 +108,4 @@ class DAGPlanner:
             step.status = StepStatus.PENDING
 
         self._validate(plan, known_tools)
-        return plan
+        return plan, prompt_tokens + completion_tokens

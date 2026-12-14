@@ -1,15 +1,18 @@
 """
 Unit tests for Phase 4: IntentExtractor and DAGPlanner.
 
-All LLM calls are mocked — no live API access.
+These use a REAL LLMGateway. Only the network call (litellm acompletion) is faked,
+so the planner → gateway call path (arguments, JSON parsing, return values) is exercised.
 """
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from averon.llm.gateway import LLMGateway
 from averon.planner.dag_planner import DAGPlanner, PlannerError
 from averon.planner.extractor import IntentExtractor
 from averon.schemas.plan import ExecutionPlan, PlanStep, RiskTier, StepStatus
@@ -24,11 +27,32 @@ from averon.schemas.request import (
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_gateway(return_value):
-    """Return a mock LLMGateway whose complete() returns return_value."""
-    gw = MagicMock()
-    gw.complete = AsyncMock(return_value=return_value)
-    return gw
+# The fake network call. Every test gets a fresh one via the fixture below.
+_fake_llm = AsyncMock()
+
+
+@pytest.fixture(autouse=True)
+def _patch_network():
+    """Replace only litellm's acompletion — everything else is real code."""
+    _fake_llm.reset_mock()
+    with patch("averon.llm.gateway.acompletion", new=_fake_llm):
+        yield
+
+
+def _make_gateway(answer):
+    """Return a real LLMGateway whose LLM 'replies' with `answer` as JSON text."""
+    message = SimpleNamespace(content=answer.model_dump_json())
+    usage = SimpleNamespace(prompt_tokens=10, completion_tokens=20)
+    _fake_llm.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=message)], usage=usage, model="fake"
+    )
+    return LLMGateway()
+
+
+def _sent(role: str) -> str:
+    """Text of all messages with this role that were sent to the LLM."""
+    messages = _fake_llm.call_args.kwargs["messages"]
+    return "\n".join(m["content"] for m in messages if m["role"] == role)
 
 
 def _make_settings():
@@ -87,7 +111,7 @@ class TestIntentExtractor:
         req = WorkflowRequest(
             request_text="Buy 4 Logitech mice at $95 each from CDW Corp, charge IT-HARDWARE"
         )
-        result = await extractor.extract(req)
+        result, _ = await extractor.extract(req)
 
         assert result.vendor_name == "CDW Corp"
         assert result.quantity == 4.0
@@ -107,7 +131,7 @@ class TestIntentExtractor:
         extractor = IntentExtractor(gw, _make_settings())
 
         req = WorkflowRequest(request_text="I need some stuff from somewhere please")
-        result = await extractor.extract(req)
+        result, _ = await extractor.extract(req)
 
         assert "vendor_name" in result.missing_fields
         assert "quantity" in result.missing_fields
@@ -133,7 +157,7 @@ class TestIntentExtractor:
         extractor = IntentExtractor(gw, _make_settings())
 
         req = WorkflowRequest(request_text="Buy 5 items from CDW Corp at $100 each")
-        result = await extractor.extract(req)
+        result, _ = await extractor.extract(req)
 
         assert result.missing_fields.count("cost_center") == 1  # not doubled
         assert len(result.clarification_questions) == 1
@@ -158,9 +182,8 @@ class TestIntentExtractor:
         )
         await extractor.extract(req)
 
-        # Check the user_message passed to gateway.complete() contains the dept prefix
-        call_kwargs = gw.complete.call_args.kwargs
-        assert "Department: IT" in call_kwargs["user_message"]
+        # Check the user message sent to the LLM contains the dept prefix
+        assert "Department: IT" in _sent("user")
 
     @pytest.mark.asyncio
     async def test_extract_uses_tier_fast(self):
@@ -176,8 +199,22 @@ class TestIntentExtractor:
         req = WorkflowRequest(request_text="What is the auto-approval threshold?")
         await extractor.extract(req)
 
-        call_kwargs = gw.complete.call_args.kwargs
-        assert call_kwargs["model"] == settings.llm_tier_fast
+        assert _fake_llm.call_args.kwargs["model"] == settings.llm_tier_fast
+
+    @pytest.mark.asyncio
+    async def test_extract_returns_tokens_and_sends_system_prompt(self):
+        """extract() returns the token count and sends the intake prompt + JSON schema."""
+        extracted = ExtractedRequest(
+            intent=IntentType.PURCHASE_REQUEST, complexity=ComplexityLevel.LOW
+        )
+        extractor = IntentExtractor(_make_gateway(extracted), _make_settings())
+
+        req = WorkflowRequest(request_text="Buy 4 mice from CDW Corp at $95 each")
+        _, tokens = await extractor.extract(req)
+
+        assert tokens == 30  # 10 prompt + 20 completion from the fake reply
+        assert "procurement intake specialist" in _sent("system")
+        assert "vendor_name" in _sent("system")  # JSON schema was included
 
 
 # ---------------------------------------------------------------------------
@@ -225,7 +262,7 @@ class TestDAGPlanner:
             unit_price=95.0,
             cost_center="IT-HARDWARE",
         )
-        result = await planner.plan(req)
+        result, _ = await planner.plan(req)
 
         assert result.total_steps == 2
         assert all(s.status == StepStatus.PENDING for s in result.steps)
@@ -240,7 +277,7 @@ class TestDAGPlanner:
         req = ExtractedRequest(intent=IntentType.PURCHASE_REQUEST, complexity=ComplexityLevel.LOW)
         await planner.plan(req)
 
-        assert gw.complete.call_args.kwargs["model"] == settings.llm_tier_reasoning
+        assert _fake_llm.call_args.kwargs["model"] == settings.llm_tier_reasoning
 
     @pytest.mark.asyncio
     async def test_plan_tool_catalog_in_user_message(self):
@@ -251,7 +288,7 @@ class TestDAGPlanner:
         req = ExtractedRequest(intent=IntentType.PURCHASE_REQUEST, complexity=ComplexityLevel.LOW)
         await planner.plan(req)
 
-        user_msg = gw.complete.call_args.kwargs["user_message"]
+        user_msg = _sent("user")
         assert "TOOL CATALOG" in user_msg
         assert "lookup_vendor" in user_msg
         assert "create_purchase_order" in user_msg

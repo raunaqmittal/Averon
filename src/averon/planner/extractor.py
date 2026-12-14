@@ -20,7 +20,7 @@ class IntentExtractor:
 
     Usage:
         extractor = IntentExtractor(gateway, settings)
-        result = await extractor.extract(workflow_request)
+        extracted, tokens = await extractor.extract(workflow_request)
     """
 
     # Mandatory fields that must be present for a purchase request
@@ -30,9 +30,10 @@ class IntentExtractor:
         self._gw = gateway
         self._settings = settings
 
-    async def extract(self, request: WorkflowRequest) -> ExtractedRequest:
+    async def extract(self, request: WorkflowRequest) -> tuple[ExtractedRequest, int]:
         """
         Extract structured entities from the request text.
+        Returns (extracted_request, tokens_used).
 
         Calls tier_fast with structured output (ExtractedRequest schema).
         Missing mandatory fields are added to missing_fields automatically.
@@ -41,12 +42,15 @@ class IntentExtractor:
         if request.department:
             user_message = f"[Department: {request.department}]\n\n{user_message}"
 
-        result: ExtractedRequest = await self._gw.complete(
+        result, prompt_tokens, completion_tokens = await self._gw.complete(
             model=self._settings.llm_tier_fast,
-            system_prompt=INTAKE_SYSTEM_PROMPT,
-            user_message=user_message,
+            messages=[
+                {"role": "system", "content": INTAKE_SYSTEM_PROMPT},
+                {"role": "user", "content": user_message},
+            ],
             response_model=ExtractedRequest,
         )
+        assert isinstance(result, ExtractedRequest)
 
         # Enforce mandatory-field check regardless of what LLM returned
         for field in self._MANDATORY:
@@ -56,4 +60,4 @@ class IntentExtractor:
                     f"Could you please provide the {field.replace('_', ' ')}?"
                 )
 
-        return result
+        return result, prompt_tokens + completion_tokens

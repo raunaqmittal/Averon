@@ -226,11 +226,12 @@ async def test_intake_node_calls_extractor():
     fake = ExtractedRequest.model_validate(FAKE_EXTRACTED)
 
     with patch("averon.orchestration.nodes._extractor") as mock_ext:
-        mock_ext.extract = AsyncMock(return_value=fake)
+        mock_ext.extract = AsyncMock(return_value=(fake, 30))
         result = await intake_node(_base_state())
 
     assert "extracted_request" in result
     assert result["extracted_request"]["vendor_name"] == "CDW Corp"
+    assert result["total_tokens"] == 30
 
 
 # ---------------------------------------------------------------------------
@@ -247,12 +248,13 @@ async def test_planner_node_calls_planner():
     fake_plan = ExecutionPlan.model_validate(FAKE_PLAN)
 
     with patch("averon.orchestration.nodes._planner") as mock_pl:
-        mock_pl.plan = AsyncMock(return_value=fake_plan)
+        mock_pl.plan = AsyncMock(return_value=(fake_plan, 50))
         state = _base_state(extracted_request=FAKE_EXTRACTED)
         result = await planner_node(state)
 
     assert "execution_plan" in result
     assert result["execution_plan"]["total_steps"] == 2
+    assert result["total_tokens"] == 50
 
 
 # ---------------------------------------------------------------------------
