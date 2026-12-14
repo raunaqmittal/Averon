@@ -14,8 +14,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 # Route modules (import here to register with the app)
 from averon.api.routes import approvals, documents, health, workflows
@@ -24,6 +26,15 @@ from averon.db.pool import close_pool, create_pool
 from averon.logging_config import setup_logging
 
 logger = logging.getLogger(__name__)
+
+_ERROR_CODES = {
+    400: "BAD_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    409: "CONFLICT",
+    422: "SCHEMA_VALIDATION_ERROR",
+}
 
 
 @asynccontextmanager
@@ -110,23 +121,47 @@ def create_app() -> FastAPI:
     )
 
     # -------------------------------------------------------------------------
-    # Global RFC 7807 error handler
+    # Error handlers — every error has the same body:
+    #   {"error_code", "message", "details", "trace_id"}
+    # Messages are fixed, safe text. Exception text, stack traces, SQL and
+    # connection details are only ever written to the server log.
     # -------------------------------------------------------------------------
+    def error_body(code: str, message: str, details: object = None) -> dict:
+        return {"error_code": code, "message": message, "details": details, "trace_id": None}
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        code = _ERROR_CODES.get(exc.status_code, "ERROR")
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=error_body(code, str(exc.detail)),
+            headers=exc.headers,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # Field name + problem only — the submitted values are not echoed back
+        problems = [
+            {"field": ".".join(str(part) for part in err["loc"]), "problem": err["msg"]}
+            for err in exc.errors()
+        ]
+        return JSONResponse(
+            status_code=422,
+            content=error_body("SCHEMA_VALIDATION_ERROR", "Request validation failed.", problems),
+        )
+
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         logger.error(
             "Unhandled exception",
-            extra={"path": str(request.url), "error": str(exc)},
+            extra={"path": request.url.path, "error_type": type(exc).__name__},
             exc_info=exc,
         )
         return JSONResponse(
             status_code=500,
-            content={
-                "error_code": "INTERNAL_SERVER_ERROR",
-                "message": "An unexpected error occurred.",
-                "details": None,
-                "trace_id": None,  # Phase 8: inject Langfuse trace ID here
-            },
+            content=error_body("INTERNAL_SERVER_ERROR", "An unexpected error occurred."),
         )
 
     # -------------------------------------------------------------------------

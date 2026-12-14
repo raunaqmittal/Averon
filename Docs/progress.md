@@ -4,19 +4,19 @@
 
 ---
 
-## Current State — Hardening Roadmap (Steps 0–6 of 17 complete)
+## Current State — Hardening Roadmap (Steps 0–8 of 17 complete)
 
 The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap is fixing this, one step at a time, with tests against a real Postgres.
 
 ### Verified now (2026-12-15)
 
 ```
-uv run pytest tests/ -q                           ✅  222 passed  (115 unit · 28 integration · 79 workflow)
+uv run pytest tests/ -q                           ✅  309 passed  (148 unit · 28 integration · 99 workflow · 34 security)
 uv run ruff check src/ tests/ evals/ scripts/     ✅  All checks passed
-uv run mypy src/averon/ --ignore-missing-imports  ✅  Success: no issues found in 56 source files
+uv run mypy src/averon/ --ignore-missing-imports  ✅  Success: no issues found in 59 source files
 ```
 
-Integration and workflow tests run the real graph, checkpointer, tools and SQL against a local `pgvector/pgvector:pg16` database (`averon_test`, port 5433). Only three external services are faked: the LLM (`FakeGateway`), the embedding API (`FakeEmbeddingProvider`) and the FX HTTP call (pinned rate).
+Integration, workflow and security tests run the real app, graph, checkpointer, tools and SQL against a local `pgvector/pgvector:pg16` database (`averon_test`, port 5433). Only three external services are faked: the LLM (`FakeGateway`), the embedding API (`FakeEmbeddingProvider`) and the FX HTTP call (pinned rate). A test-wide guard fails any test that tries to reach a real LLM.
 
 **Not verified:** any real LLM call, anything on Neon, the deployed stack, the frontend against the new API.
 
@@ -31,6 +31,8 @@ Integration and workflow tests run the real graph, checkpointer, tools and SQL a
 | 4 | `approval_gate_node` (dynamic `interrupt()`, no side effects); Tier 0 → `post_approval_node`; missing mandatory fields → `AWAITING_CLARIFICATION`; `resume_with_decision()` | Node sequences read back from checkpoints; paused workflow survives restart |
 | 5 | `workflow_runs` written before the graph starts; `sync_run()` records status, tools, approval request and audit rows in one transaction; `ApprovalService.decide()` under `SELECT … FOR UPDATE`; atomic `INSERT … ON CONFLICT` PO with a sequence; append-only `audit_logs` trigger; `recover_runs()` at startup | Five simultaneous approvals → one PO; ten concurrent PO inserts with one key → one row |
 | 6 | Budget reserved inside the PO transaction; reviewer quantity edit re-runs vendor, budget, total, verification and risk; an edit that raises the tier pauses for a new approval; `BLACKLISTED` vendors blocked at risk node, binding and PO transaction | Ten $1,000 POs against $6,000 → six POs, available $0; 20 → 15 seats at €450 → `7323.75` |
+| 7 | API-key auth on every business route (`users` table, SHA-256 hashed keys, no bypass mode); `REQUESTER` / `MANAGER` / `FINANCE` / `ADMIN` roles; reviewer authority and no-self-approval enforced inside the row-locked decision; reviewer identity in `approval_requests.reviewer_id` and audit `actor_id`; one safe error body for every error; credentials removed from `migrate.py` / `seed_db.py` output; migration `003_auth.sql` | Route inventory test: every business route returns 401 without a valid key; manager refused on a FINANCE-level request |
+| 8 | Deterministic verifier recomputes the total independently in `Decimal` and compares it with the tool total, the workflow total and any total stated in the request; synthesis step (`tier_reasoning`) writes the rationale as claims; code checks its stated facts against tool results; `tier_verifier` checks every claim against tool results + policy excerpts; all of it fails closed | Tool total of $38 for 4 × $95 → no PO, no approval offered; unsupported claim or verifier outage → no auto-approval |
 
 ### Behaviour changes worth knowing
 
@@ -42,26 +44,33 @@ Integration and workflow tests run the real graph, checkpointer, tools and SQL a
 - **Budget is reserved at PO time, not while waiting for approval.** An approved request can therefore fail at the last step if another purchase took the money first.
 - **Reviewer edits reuse the FX rate recorded for the workflow** rather than fetching a new one.
 - **`audit_logs` rows can never be updated or deleted**, so a workflow with audit rows cannot be deleted either.
+- **Every business route needs `Authorization: Bearer <key>`.** There is no "auth disabled" mode; the old single `API_KEY` setting is gone. Demo users are created by `scripts/seed_db.py` from `DEMO_REQUESTER_API_KEY`, `DEMO_MANAGER_API_KEY`, `DEMO_FINANCE_API_KEY`.
+- **A requester sees only their own workflows** (others get 404); reviewers see all. Idempotency keys are scoped per user.
+- **Who may decide:** a MANAGER-level request by MANAGER, FINANCE or ADMIN; a FINANCE-level request by FINANCE or ADMIN; never the person who submitted it.
+- **Error bodies are always** `{"error_code", "message", "details", "trace_id"}`. Exception text is logged, never returned.
+- **Grounding fails closed.** A verifier error, timeout, malformed reply, missing verdict, empty rationale or any unsupported claim scores `s_ground = 0` (previously 1.0) and blocks Tier 0.
+- **A computed total that fails the independent check blocks the PO outright** (`REJECTED`, `approval_mode = VERIFICATION_BLOCKED`); no approval is offered. A wrong total *stated by the requester* goes to human review instead, and any PO uses the computed total.
+- **Each workflow makes one more LLM call** (synthesis) than before, and again after each reviewer edit.
 
 ### Open issues (verified 2026-12-15)
 
 | Severity | Issue | Roadmap step |
 |---|---|---|
-| 🔴 | No authentication on business routes: anyone can submit, approve or reject. Reviewer identity is not recorded (`reviewer_id`, audit `actor_id` empty). The same person can give both approvals after an escalated edit. | 7 |
-| 🔴 | `scripts/migrate.py` and `scripts/seed_db.py` print `user:password@` of the database URL. | 7 |
-| 🔴 | Migration `002_persistence.sql` is not applied to Neon. | 16 (before deploy) |
-| 🟠 | `DeterministicVerifier.verify_arithmetic` compares a value with itself — `math_ok` can never be False. | 8 |
-| 🟠 | `GroundingVerifier` checks a hardcoded summary, not LLM output; it returns 1.0 on error and on empty context. There is no synthesis step. | 8 |
+| 🔴 | Migrations `002_persistence.sql` and `003_auth.sql` are not applied to Neon, and no users are seeded there. | 16 (before deploy) |
+| 🔴 | The frontend sends no API key, so every call it makes now returns 401. | 14 |
 | 🟠 | Policy-conflict detection cannot fire (search returns `ACTIVE` documents only) and its rule would misfire if it could. | 9 |
 | 🟠 | Lexical search ANDs every query word (rarely matches); HNSW index is commented out; CRAG makes one LLM call per chunk; query embeddings use the document task type. | 9 |
-| 🟠 | Rate limits, token budget and the prompt-injection guard are configured but unused. | 10 |
+| 🟠 | Rate limits, token budget and the prompt-injection guard are configured but unused. A valid key can submit without limit. | 10 |
+| 🟠 | Verification has only been exercised with a scripted LLM. How often a real model writes unsupported claims, or how often the real verifier is unavailable (each sends a small purchase to a human), is unmeasured. | 11 / 16 |
+| 🟠 | No API-key management: keys are created only by `seed_db.py`; there is no rotation, expiry or revocation endpoint (deactivate a user in SQL). No lockout or throttling of failed key attempts. | not scheduled |
 | 🟠 | Seed data lacks vendors that the policy CSV and ProcureBench reference (Zoom, Slack, Adobe, Google); `budget_guide.md` is not in the ingest registry. | 10 |
 | 🟠 | `evals/run_eval.py` and `evals/ablations.py` are not runnable; `evals/reports/` is empty. | 11 |
 | 🟠 | CI has no Postgres service, runs only `-m unit`, and does not lint `evals/` or `scripts/`. | 12 |
 | 🟠 | `GET /approvals/pending` returns an empty list; `documents.py` has no routes; `tools/notifier.py` is a stub. | 13 |
 | 🟠 | Frontend sends no auth header and does not handle `AWAITING_CLARIFICATION` (the status page would poll forever). | 14 |
 | 🟡 | Budget reservations are never released or converted to spend (no PO cancel/fulfil flow); pending approvals never expire although `expires_at` is stored. | not scheduled |
-| 🟡 | A late budget failure ends as plain `FAILED`; the reason is stored but not returned by the API. | 7 / 13 |
+| 🟡 | A late budget failure ends as plain `FAILED`; the reason is stored but not returned by the API. | 13 |
+| 🟡 | Token count excludes the grounding verifier call. The packet's `policy_citations` list is still empty. | 9 |
 | 🟡 | `recover_runs()` assumes a single app instance (correct for Render's one worker). | not scheduled |
 | 🟡 | `Dockerfile` hardcodes port 8000; `.env.example` has stale `LANGFUSE_*` vars and no `CORS_ALLOWED_ORIGINS`; dev CORS combines `*` with credentials; embedding model name is hardcoded; `text-embedding-004` / `gemini-2.0-flash-lite` availability not re-confirmed. | 15 |
 | 🟡 | The raw request text is stored in `audit_logs` — acceptable for synthetic data only. | — |
@@ -70,8 +79,6 @@ Integration and workflow tests run the real graph, checkpointer, tools and SQL a
 
 | Step | Work |
 |---|---|
-| 7 | Auth with roles on every business route; clean error bodies; password redaction in scripts |
-| 8 | Real deterministic check; synthesis + real grounding; fail-closed verifier |
 | 9 | Retrieval quality: OR tsquery, HNSW, corrected conflict rule, batched CRAG, citations in the packet |
 | 10 | Seed/ingest alignment; rate limit; prompt guard |
 | 11 | ProcureBench runner and both ablations made runnable and measured |
@@ -408,13 +415,16 @@ These numbers are kept for the record. The current snapshot and the open issue l
 
 | Suite | Files | Tests | Needs |
 |---|---|---|---|
-| `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification` | 115 | nothing |
+| `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification`, `test_verification_step8` | 148 | nothing |
 | `tests/integration/` | `test_db_setup`, `test_startup`, `test_purchase_orders` | 28 | local Postgres |
-| `tests/workflow/` | `test_graph_execution`, `test_approval_flow`, `test_persistence`, `test_budget_and_edits` | 79 | local Postgres |
+| `tests/workflow/` | `test_graph_execution`, `test_approval_flow`, `test_persistence`, `test_budget_and_edits`, `test_verification_flow` | 99 | local Postgres |
+| `tests/security/` | `test_auth` | 34 | local Postgres |
 | `tests/fault_injection/` | — | 0 | (planned) |
-| **Total** | | **222** | |
+| **Total** | | **309** | |
 
 Existing tests changed during hardening (none were loosened):
 - `test_planner.py` — all tests now build a real `LLMGateway` and fake only the network call.
 - `test_orchestration.py` — two node tests given realistic input; `test_tier_0_routes_to_finalize` → `test_tier_0_routes_to_po_node`; `test_edited_routes_to_post_approval` → `test_edited_routes_to_recheck`.
 - `test_tools.py` — two mock-cursor PO tests removed and replaced by real-database tests in `tests/integration/test_purchase_orders.py`.
+- `test_verification.py` (Step 8) — `test_verify_llm_error_returns_perfect_score` → `test_verify_llm_error_fails_closed` and `test_verify_empty_summary_skips_llm` now expect 0.0 instead of 1.0 (the fail-open behaviour was removed on purpose); `test_verification_node_happy_path` fakes the new synthesis step and asserts more.
+- Workflow tests (Step 7) — decisions are applied as an authenticated test reviewer; the HTTP test client signs in as the FINANCE test user.

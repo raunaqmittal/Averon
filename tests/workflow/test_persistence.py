@@ -18,7 +18,7 @@ from averon.approval.approval_service import ApprovalService, NotAwaitingApprova
 from averon.db import workflow_store as store
 from averon.llm.gateway import GatewayError
 from averon.orchestration import runner
-from averon.orchestration.runner import apply_decision, recover_runs
+from averon.orchestration.runner import recover_runs
 from averon.tools import erp_db
 from tests.conftest import ingest_policies
 from tests.workflow.helpers import (
@@ -26,8 +26,10 @@ from tests.workflow.helpers import (
     MICE,
     SAAS_EUR,
     SHADOW,
+    apply_decision,
     extracted,
     llm_plan,
+    reviewer,
     rows,
     start,
 )
@@ -399,7 +401,9 @@ async def test_approved_then_crashed_before_resume_is_finished_at_startup(run, a
     """Reviewer's approval was saved, then the process died before the graph resumed."""
     state = await run(KEYBOARDS, llm_plan())
     wf = state.values["workflow_id"]
-    await ApprovalService().decide(wf, {"decision": "APPROVED", "reviewer_note": "ok"})
+    await ApprovalService().decide(
+        wf, {"decision": "APPROVED", "reviewer_note": "ok"}, await reviewer()
+    )
     assert _run_row(clean_db, wf)["status"] == "RUNNING" and _pos(clean_db) == []
 
     await recover_runs(app.state.graph)

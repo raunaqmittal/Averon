@@ -30,8 +30,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 
-async def seed(database_url: str) -> None:
+async def seed(database_url: str, users: list[tuple[str, str, str]] | None = None) -> None:
+    """
+    Seed vendors and budgets. `users` is an optional list of (email, role, api_key):
+    each becomes a row in the users table (only the key's SHA-256 hash is stored).
+    """
     import psycopg
+
+    from averon.db.users import hash_api_key
 
     async with await psycopg.AsyncConnection.connect(database_url, autocommit=False) as conn:
         # ------------------------------------------------------------------
@@ -120,6 +126,23 @@ async def seed(database_url: str) -> None:
             )
         print(f"  -> {len(budgets)} budget records seeded OK")
 
+        # ------------------------------------------------------------------
+        # Users (API keys). Re-running updates the key and role for an email.
+        # ------------------------------------------------------------------
+        if users:
+            async with conn.cursor() as cur:
+                await cur.executemany(
+                    """
+                    INSERT INTO users (email, role, hashed_key)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (email) DO UPDATE SET
+                        role = EXCLUDED.role, hashed_key = EXCLUDED.hashed_key,
+                        is_active = TRUE, updated_at = NOW()
+                    """,
+                    [(email, role, hash_api_key(key)) for email, role, key in users],
+                )
+        print(f"  -> {len(users or [])} users seeded OK")
+
         await conn.commit()
 
 
@@ -141,13 +164,29 @@ def main() -> None:
         print("Error: NEON_DATABASE_URL not set in environment or .env")
         sys.exit(1)
 
-    display = url[: url.find("@") + 1] + "***" if "@" in url else url[:40]
+    from averon.config import get_settings
+    from averon.logging_config import safe_db_label
+
     print("Averon -- Seed Database")
-    print(f"Target: {display}\n")
+    print(f"Target: {safe_db_label(url)}\n")   # host/db only — never credentials
+
+    # Demo users: one per role, created only for keys that are set in the environment
+    settings = get_settings()
+    users = [
+        (email, role, key)
+        for email, role, key in (
+            ("requester@averon.demo", "REQUESTER", settings.demo_requester_api_key),
+            ("manager@averon.demo", "MANAGER", settings.demo_manager_api_key),
+            ("finance@averon.demo", "FINANCE", settings.demo_finance_api_key),
+        )
+        if key
+    ]
+    if not users:
+        print("NOTE: no DEMO_*_API_KEY set — no users seeded, so nobody can call the API.\n")
 
     loop = asyncio.SelectorEventLoop(selectors.SelectSelector())
     asyncio.set_event_loop(loop)
-    loop.run_until_complete(seed(url))
+    loop.run_until_complete(seed(url, users))
     loop.close()
 
     print("\nSeed complete. Demo scenarios are ready.")

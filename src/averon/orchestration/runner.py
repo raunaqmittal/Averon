@@ -57,6 +57,7 @@ async def run_workflow(graph, workflow_id: str, request_text: str, department: s
         "approval_decision": None,
         "edited_args": None,
         "reviewer_note": None,
+        "reviewer_id": None,
         "original_quantity": None,
         "original_total_usd": None,
         "last_edit": None,
@@ -75,16 +76,21 @@ async def run_workflow(graph, workflow_id: str, request_text: str, department: s
     await _sync(graph, workflow_id)
 
 
-async def apply_decision(graph, workflow_id: str, decision: dict) -> dict:  # noqa: ANN001
+async def apply_decision(graph, workflow_id: str, decision: dict, reviewer: dict) -> dict:  # noqa: ANN001
     """
     Record a reviewer's decision and resume the workflow. Returns the final state values.
 
+    reviewer: {"id", "email", "role"} of the authenticated user making the decision.
+
     Raises ValueError for an invalid decision or edit, NotAwaitingApprovalError if the
-    workflow is not waiting for one (this is what stops double approvals).
+    workflow is not waiting for one (this is what stops double approvals), and
+    NotAuthorizedError if this reviewer may not decide this request.
     """
     validate_decision(decision)
+    decision = {**decision, "reviewer_id": reviewer["id"]}
 
-    await _approvals.decide(workflow_id, decision)   # row-locked: only one caller gets past here
+    # Row-locked: checks the reviewer's authority, and only one caller gets past here
+    await _approvals.decide(workflow_id, decision, reviewer)
 
     try:
         await resume_with_decision(graph, workflow_id, decision)

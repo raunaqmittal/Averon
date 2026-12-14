@@ -3,7 +3,8 @@ Approval service — durable records of approval requests and reviewer decisions
 
   open_request()  called when a Tier 1/2 workflow pauses (inside the caller's transaction)
   decide()        records the reviewer's decision under a row lock, so two people
-                  approving at the same moment cannot both succeed
+                  approving at the same moment cannot both succeed. Also checks WHO is
+                  deciding: their role must cover the request, and it may not be their own.
   decided()       the stored decision, used to finish a workflow after a crash
 
 Every state change is recorded in audit_logs (append-only).
@@ -20,8 +21,20 @@ from averon.db.pool import get_connection
 REQUIRED_ROLE = {"TIER_1": "MANAGER", "TIER_2": "FINANCE"}
 
 
+# Which reviewer roles may decide a request that requires a given role
+ALLOWED_REVIEWERS = {
+    "MANAGER": ("MANAGER", "FINANCE", "ADMIN"),
+    "FINANCE": ("FINANCE", "ADMIN"),
+    "ADMIN": ("ADMIN",),
+}
+
+
 class NotAwaitingApprovalError(Exception):
     """Raised when someone tries to approve/reject a workflow that is not waiting for it."""
+
+
+class NotAuthorizedError(Exception):
+    """Raised when this reviewer is not allowed to decide this request."""
 
 
 class ApprovalService:
@@ -63,30 +76,50 @@ class ApprovalService:
                 {**proposed, "required_role": REQUIRED_ROLE[state["risk_tier"]]},
             )
 
-    async def decide(self, workflow_id: str, decision: dict) -> None:
+    async def decide(self, workflow_id: str, decision: dict, reviewer: dict) -> None:
         """
         Record the reviewer's decision. Only a PENDING request can be decided.
 
+        reviewer: {"id", "email", "role"} of the authenticated user.
+
         SELECT ... FOR UPDATE locks the row: a second request for the same workflow
         waits here, then sees the status is no longer PENDING and is refused.
+
+        Raises NotAwaitingApprovalError (not pending) or NotAuthorizedError (wrong role,
+        or the reviewer is the person who submitted the request). Nothing is written
+        in either case.
         """
         async with get_connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
-                "SELECT status FROM approval_requests WHERE workflow_id = %s FOR UPDATE",
+                """
+                SELECT a.status, a.required_role, w.user_id
+                FROM approval_requests a
+                JOIN workflow_runs w ON w.id = a.workflow_id
+                WHERE a.workflow_id = %s
+                FOR UPDATE OF a
+                """,
                 (workflow_id,),
             )
             row = await cur.fetchone()
             if row is None or row[0] != "PENDING":
                 raise NotAwaitingApprovalError(f"Workflow {workflow_id} is not awaiting approval")
 
+            required_role, requester_id = row[1], row[2]
+            if reviewer["role"] not in ALLOWED_REVIEWERS[required_role]:
+                raise NotAuthorizedError(f"This request needs {required_role} approval.")
+            if requester_id is not None and str(requester_id) == reviewer["id"]:
+                raise NotAuthorizedError("You cannot decide a request you submitted yourself.")
+
             await cur.execute(
                 """
                 UPDATE approval_requests
-                SET status = %s, reviewer_note = %s, edited_args = %s, decided_at = NOW()
+                SET status = %s, reviewer_id = %s, reviewer_note = %s, edited_args = %s,
+                    decided_at = NOW()
                 WHERE workflow_id = %s
                 """,
                 (
                     decision["decision"],
+                    reviewer["id"],
                     decision.get("reviewer_note"),
                     Jsonb(decision.get("edited_args") or {}),
                     workflow_id,
@@ -99,7 +132,9 @@ class ApprovalService:
             await write_audit(
                 cur, workflow_id, "REVIEWER", "APPROVAL_DECIDED",
                 {"decision": decision["decision"], "reviewer_note": decision.get("reviewer_note"),
-                 "edited_args": decision.get("edited_args") or {}},
+                 "edited_args": decision.get("edited_args") or {},
+                 "reviewer_email": reviewer["email"], "reviewer_role": reviewer["role"]},
+                actor_id=reviewer["id"],
             )
 
     async def decided(self, workflow_id: str) -> dict | None:
@@ -107,7 +142,7 @@ class ApprovalService:
         async with get_connection() as conn, conn.cursor() as cur:
             await cur.execute(
                 """
-                SELECT status, reviewer_note, edited_args FROM approval_requests
+                SELECT status, reviewer_note, edited_args, reviewer_id FROM approval_requests
                 WHERE workflow_id = %s AND status IN ('APPROVED', 'EDITED', 'REJECTED')
                 """,
                 (workflow_id,),
@@ -115,4 +150,5 @@ class ApprovalService:
             row = await cur.fetchone()
         if row is None:
             return None
-        return {"decision": row[0], "reviewer_note": row[1], "edited_args": row[2]}
+        return {"decision": row[0], "reviewer_note": row[1], "edited_args": row[2],
+                "reviewer_id": str(row[3]) if row[3] else None}

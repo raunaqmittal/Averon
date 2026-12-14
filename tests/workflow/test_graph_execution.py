@@ -14,7 +14,6 @@ import pytest
 
 from averon.llm.gateway import GatewayError
 from averon.orchestration import nodes
-from averon.orchestration.runner import apply_decision
 from averon.schemas.plan import ExecutionPlan, PlanStep
 from tests.workflow.helpers import (
     KEYBOARDS,
@@ -22,6 +21,7 @@ from tests.workflow.helpers import (
     PINNED_EUR_RATE,
     SAAS_EUR,
     SHADOW,
+    apply_decision,
     extracted,
     llm_plan,
     result_of,

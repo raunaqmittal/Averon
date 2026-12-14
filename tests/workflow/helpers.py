@@ -23,6 +23,8 @@ KEYBOARDS = extracted(vendor_name="Dell Technologies", item_description="keyboar
 SAAS_EUR = extracted(vendor_name="EuroMetric Software GmbH", item_description="SaaS seats",
                       quantity=20, unit_price=450.0, currency="EUR",
                       cost_center="SAAS-EU", handles_pii=True)         # €9,000 → Tier 2
+LAPTOPS = extracted(vendor_name="Dell Technologies", item_description="laptops",
+                    quantity=5, unit_price=1200.0)                     # $6,000 → Tier 2
 SHADOW = extracted(vendor_name="ShadowAI Labs", item_description="AI retainer",
                     quantity=1, unit_price=3200.0, cost_center="RESEARCH-AI")
 
@@ -102,3 +104,20 @@ async def executed_nodes(graph, workflow_id: str) -> list[str]:  # noqa: ANN001
     history = [snapshot async for snapshot in graph.aget_state_history(config)]   # newest first
     ran = [node for snapshot in history[1:] for node in snapshot.next]
     return [node for node in ran[::-1] if not node.startswith("__")]
+
+
+async def reviewer(role: str = "FINANCE") -> dict:
+    """The seeded test user for this role, looked up by API key exactly as the API does."""
+    from averon.db.users import find_user_by_key
+    from tests.conftest import TEST_KEYS
+
+    user = await find_user_by_key(TEST_KEYS[role])
+    assert user is not None, f"test user {role} is not seeded"
+    return user
+
+
+async def apply_decision(graph, workflow_id: str, decision: dict, role: str = "FINANCE"):  # noqa: ANN001
+    """Apply a reviewer decision as a real, authenticated test user (FINANCE by default)."""
+    from averon.orchestration import runner
+
+    return await runner.apply_decision(graph, workflow_id, decision, await reviewer(role))

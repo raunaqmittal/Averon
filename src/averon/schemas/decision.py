@@ -129,6 +129,11 @@ class ProcurementDecisionPacket(BaseModel):
 
     # Verification
     verification: VerificationReport | None = None
+    rationale: str | None = Field(
+        default=None,
+        description="LLM-written rationale. Informational only — it never decides the outcome; "
+                    "each claim in it was checked (see verification).",
+    )
 
     # Reliability
     ers: ERS | None = None

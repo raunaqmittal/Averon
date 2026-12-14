@@ -35,20 +35,20 @@ Averon is a stateful agentic AI workflow service engineered to automate enterpri
 
 ## Current Repository Status (Verified 2026-12-15)
 
-The original Phases 0–10 scaffold could not start or complete a workflow. A 17-step hardening roadmap is fixing that with tests against a real Postgres. **Hardening roadmap Steps 0–6 of 17 complete (2026-12-15).**
+The original Phases 0–10 scaffold could not start or complete a workflow. A 17-step hardening roadmap is fixing that with tests against a real Postgres. **Hardening roadmap Steps 0–8 of 17 complete (2026-12-15).**
 
 | Area | Current Status | Details |
 |---|---|---|
-| **Tests** | ✅ **222 passing** | 115 unit, 28 integration, 79 workflow. Integration and workflow suites run the real graph, tools and SQL against a local pgvector Postgres; only the LLM, embedding API and FX HTTP call are faked. |
+| **Tests** | ✅ **309 passing** | 148 unit, 28 integration, 99 workflow, 34 security. Integration, workflow and security suites run the real app, graph, tools and SQL against a local pgvector Postgres; only the LLM, embedding API and FX HTTP call are faked. |
 | **Ruff / Mypy** | ✅ **Clean / 0 errors** | `uv run ruff check src/ tests/ evals/ scripts/` and `uv run mypy src/averon/ --ignore-missing-imports`. |
 | **End-to-end workflow** | ✅ **Works locally** | Submit → extract → plan → retrieve → tools → verify → risk → (approval) → PO → packet, with rows in `workflow_runs`, `approval_requests`, `audit_logs`, `purchase_orders`. |
 | **HITL** | ✅ **Works locally** | Approve, reject, quantity edit with full re-check, re-approval when an edit raises the tier, restart recovery. |
 | **Financial safety** | ✅ **Works locally** | `Decimal` totals with FX, atomic budget reservation, one PO per workflow under concurrency, blacklisted vendors blocked. |
-| **Authentication** | ❌ **Not wired** | Anyone can submit, approve or reject (roadmap Step 7). |
-| **Verification quality** | ⚠️ **Weak** | The deterministic math check cannot fail and grounding checks a fixed sentence (Step 8); retrieval quality and policy-conflict detection are unproven (Step 9). |
+| **Authentication** | ✅ **Works locally** | Per-user API keys with roles on every business route; reviewer authority and identity enforced and recorded on approvals; safe error bodies. |
+| **Verification** | ✅ **Works locally** / ⚠️ retrieval | Independent `Decimal` total check and fail-closed cross-family grounding are in place (tested with a scripted LLM only). Retrieval quality and policy-conflict detection are still unproven (Step 9). |
 | **Eval runners** | ⚠️ **Not runnable** | `evals/run_eval.py` and `evals/ablations.py` still need alignment (Step 11); no reports generated. |
-| **Frontend** | ⚠️ **Outdated** | Builds cleanly but sends no auth header and does not handle `AWAITING_CLARIFICATION` (Step 14). |
-| **Deployment** | ❌ **Not deployed** | Migration `002_persistence.sql` is not applied to Neon. No real LLM call has been made by the new code paths. |
+| **Frontend** | ❌ **Broken against the API** | Builds cleanly but sends no API key, so every call returns 401; does not handle `AWAITING_CLARIFICATION` (Step 14). |
+| **Deployment** | ❌ **Not deployed** | Migrations `002` and `003` are not applied to Neon and no users are seeded there. No real LLM call has been made by the new code paths. |
 
 See [`Docs/progress.md`](Docs/progress.md) for the step-by-step record and the open issue list.
 

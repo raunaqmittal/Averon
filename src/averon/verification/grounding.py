@@ -1,12 +1,14 @@
 """
-Cross-family claim grounding verifier — Phase 6.
+Cross-family claim grounding verifier.
 
 Uses tier_verifier (Gemini) to check claims made by tier_reasoning (Groq).
 Never uses the same model family to check its own output (Rule 5).
 
 Returns supported_claim_ratio = supported_claims / total_claims.
-Below 0.80 → trigger one revision loop (future Phase 6+).
-Below 0.60 → route to ESCALATED (future).
+
+FAILS CLOSED: if the verifier cannot be reached, times out, answers in the wrong
+format, skips a claim, or there are no claims at all, the result is 0.0 — never a
+free pass. The caller (verification_node / risk_node) then blocks auto-approval.
 """
 
 from __future__ import annotations
@@ -18,26 +20,33 @@ from averon.llm.gateway import LLMGateway
 
 logger = logging.getLogger(__name__)
 
-# Simple prompt: list each claim, ask Gemini to mark SUPPORTED or UNSUPPORTED
 _SYSTEM_PROMPT = """\
-You are a procurement policy fact-checker.
-You will receive a list of claims extracted from an AI-generated procurement recommendation.
-For each claim, respond with SUPPORTED if it is consistent with the provided policy context, \
-or UNSUPPORTED if it contradicts or is not backed by the context.
+You are a procurement fact-checker.
+You will receive EVIDENCE (tool results verified by the system, and policy excerpts)
+and a numbered list of CLAIMS from an AI-generated procurement rationale.
 
-Respond with one line per claim in this format:
+For each claim answer:
+  SUPPORTED    only if the evidence states it or it follows directly from the evidence
+  UNSUPPORTED  if the evidence does not back it, or contradicts it
+
+Use ONLY the evidence. Do not judge whether a claim sounds reasonable.
+
+Respond with exactly one line per claim, in this format:
 <claim_number>: SUPPORTED
 <claim_number>: UNSUPPORTED
 """
 
+_VERDICT = re.compile(r"\s*(\d+)\s*[:.)\-]\s*(SUPPORTED|UNSUPPORTED|CONTRADICTED)", re.IGNORECASE)
+
 
 def _extract_claims_from_summary(summary: str) -> list[str]:
-    """Split a recommendation summary into individual verifiable claims."""
-    # Split on period or newline; keep non-empty lines
+    """Split a rationale into individual claims: one per line or sentence."""
+    # Split on newlines, or after sentence punctuation followed by a space.
+    # ("$380.00" is not split: its period is not followed by a space.)
     claims = [
-        line.strip().rstrip(".")
-        for line in re.split(r"[.\n]", summary)
-        if len(line.strip()) > 10  # noqa: PLR2004
+        part.strip().rstrip(".")
+        for part in re.split(r"(?<=[.!?])\s+|\n", summary)
+        if len(part.strip()) > 10  # noqa: PLR2004
     ]
     return claims[:10]  # Cap at 10 claims to stay within token budget
 
@@ -48,7 +57,7 @@ class GroundingVerifier:
 
     Usage:
         verifier = GroundingVerifier(gateway, settings)
-        ratio, unsupported = await verifier.verify(summary, policy_context)
+        ratio, unsupported = await verifier.verify(rationale, evidence)
     """
 
     def __init__(self, gateway: LLMGateway, settings) -> None:  # noqa: ANN001
@@ -61,19 +70,20 @@ class GroundingVerifier:
         policy_context: str,
     ) -> tuple[float, list[str]]:
         """
-        Verify claims in `recommendation_summary` against `policy_context`.
+        Verify claims in `recommendation_summary` against `policy_context` (the evidence).
 
         Returns:
             (supported_claim_ratio, list_of_unsupported_claims)
+            (0.0, all claims) whenever verification could not be completed.
         """
         claims = _extract_claims_from_summary(recommendation_summary)
         if not claims:
-            # Nothing to verify → perfect score
-            return 1.0, []
+            # Nothing was claimed, so nothing was verified — that is not a pass
+            return 0.0, []
 
         numbered = "\n".join(f"{i+1}. {c}" for i, c in enumerate(claims))
         user_msg = (
-            f"POLICY CONTEXT:\n{policy_context}\n\n"
+            f"EVIDENCE:\n{policy_context}\n\n"
             f"CLAIMS TO VERIFY:\n{numbered}"
         )
 
@@ -86,24 +96,22 @@ class GroundingVerifier:
                 ],
             )
         except Exception as exc:
-            logger.warning("GroundingVerifier LLM call failed: %s — defaulting to 1.0", exc)
-            return 1.0, []
+            # Verifier down / timed out / rate limited → fail closed
+            logger.warning("GroundingVerifier call failed — treating claims as unverified: %s", exc)
+            return 0.0, claims
 
-        # Parse "N: SUPPORTED/UNSUPPORTED" lines
-        supported = 0
-        unsupported_claims: list[str] = []
+        # Parse "N: SUPPORTED / UNSUPPORTED" lines into claim index → supported?
+        verdicts: dict[int, bool] = {}
         for line in str(raw).splitlines():
-            if "SUPPORTED" in line.upper():
-                if "UNSUPPORTED" in line.upper():
-                    # Find which claim number
-                    m = re.match(r"(\d+):", line.strip())
-                    idx = int(m.group(1)) - 1 if m else -1
-                    claim_text = claims[idx] if 0 <= idx < len(claims) else line
-                    unsupported_claims.append(claim_text)
-                else:
-                    supported += 1
+            match = _VERDICT.match(line)
+            if match:
+                verdicts[int(match.group(1)) - 1] = match.group(2).upper() == "SUPPORTED"
 
-        total = len(claims)
-        ratio = supported / total if total else 1.0
-        return round(ratio, 3), unsupported_claims
+        # Invalid output: a claim without a verdict is not verified → fail closed
+        if any(i not in verdicts for i in range(len(claims))):
+            logger.warning("GroundingVerifier reply did not cover every claim — failing closed")
+            return 0.0, claims
 
+        unsupported = [claim for i, claim in enumerate(claims) if not verdicts[i]]
+        ratio = (len(claims) - len(unsupported)) / len(claims)
+        return round(ratio, 3), unsupported

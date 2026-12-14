@@ -101,6 +101,7 @@ markers = [
     "integration: Tests requiring a live Postgres instance",
     "workflow: Full LangGraph workflow tests (mocked LLM nodes)",
     "fault: Fault injection tests",
+    "security: Authentication, authorization and safe-error tests",
     "live: Tests that make real LLM API calls (run nightly only)",
 ]
 

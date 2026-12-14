@@ -57,10 +57,12 @@ def main() -> None:
         print("  NEON_DATABASE_URL=postgresql://user:pass@host/dbname?sslmode=require")
         sys.exit(1)
 
-    # Redact credentials for display
-    display_url = url[:url.find("@") + 1] + "***" if "@" in url else url[:50] + "..."
+    # Show host and database only — never the username or password
+    sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+    from averon.logging_config import safe_db_label
+
     print("Averon — Database Migration Runner")
-    print(f"Target: {display_url}\n")
+    print(f"Target: {safe_db_label(url)}\n")
 
     # Windows: psycopg3 async requires SelectorEventLoop (not the default ProactorEventLoop)
     if sys.platform == "win32":

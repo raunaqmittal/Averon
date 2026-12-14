@@ -21,6 +21,8 @@ RULES:
 4. Use ISO 4217 currency codes (USD, EUR, GBP, etc.).
    Default to USD only if currency is unambiguous.
 5. complexity=HIGH if: multi-currency, PII flag, >$5,000 estimated, or multiple policy domains.
+6. stated_total: ONLY if the request itself writes a total amount (e.g. "that's $1,800 total"),
+   copy that number. Never calculate it yourself. Otherwise null.
 
 Return your response as valid JSON matching the ExtractedRequest schema.
 """

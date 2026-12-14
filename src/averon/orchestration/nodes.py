@@ -38,13 +38,18 @@ from averon.retrieval.crag import CRAGGrader
 from averon.retrieval.embedder import EmbeddingProvider, GeminiEmbeddingProvider
 from averon.retrieval.store import HybridSearchStore
 from averon.schemas.approval import RiskTier
-from averon.schemas.decision import ProcurementDecisionPacket, WorkflowStatus
+from averon.schemas.decision import (
+    ProcurementDecisionPacket,
+    VerificationReport,
+    WorkflowStatus,
+)
 from averon.schemas.plan import ExecutionPlan, PlanStep
 from averon.schemas.request import ExtractedRequest, WorkflowRequest
 from averon.tools.registry import ToolRegistry, bind_args, is_mutating
 from averon.verification.deterministic import DeterministicVerifier
 from averon.verification.grounding import GroundingVerifier
 from averon.verification.reliability_score import calculate_ers
+from averon.verification.synthesis import Synthesizer, contradictions
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +61,48 @@ _planner = DAGPlanner(_gateway, _registry, _settings)
 _risk_engine = RiskEngine()
 _det_verifier = DeterministicVerifier()
 _grounding_verifier = GroundingVerifier(_gateway, _settings)
+_synthesizer = Synthesizer(_gateway, _settings)
 _store = HybridSearchStore()
 _crag = CRAGGrader(_gateway, _settings)
 _embedder: EmbeddingProvider | None = None   # created on first use (needs GEMINI_API_KEY)
 _TIER_RANK = {"TIER_0": 0, "TIER_1": 1, "TIER_2": 2}
+
+# Reasons a workflow is stopped outright — no reviewer can override these
+BLOCK_VENDOR = "Vendor is blacklisted — purchase orders are not allowed"
+BLOCK_MATH = "Computed total failed deterministic verification — no purchase order can be created"
+
+
+def _evidence(state: WorkflowState, done: dict) -> str:
+    """
+    Everything a claim may be checked against: what the tools actually returned,
+    and the ACTIVE policy excerpts that were graded relevant.
+    """
+    extracted = state.get("extracted_request") or {}
+    vendor = done.get("lookup_vendor")
+    budget = done.get("check_budget")
+
+    lines = ["TOOL RESULTS (verified by the system):"]
+    if vendor:
+        lines.append(f"- Vendor \"{vendor.get('name')}\": status {vendor.get('status')}")
+    else:
+        lines.append(f"- Vendor \"{extracted.get('vendor_name')}\": NOT FOUND in the registry")
+    if budget:
+        lines.append(
+            f"- Budget for {budget.get('cost_center')}: ${budget.get('available_usd')} available"
+        )
+    else:
+        lines.append(f"- Budget for {extracted.get('cost_center')}: not found")
+    lines.append(f"- FX rate to USD: {state.get('fx_rate') or 'not available'}")
+    lines.append(f"- Total: {state.get('total_usd') or 'could not be computed'} USD")
+
+    lines.append("\nPOLICY EXCERPTS:")
+    for retrieval in state.get("retrieval_results") or []:
+        for chunk in retrieval.get("chunks", []):
+            if chunk.get("crag_grade") == "CORRECT" and chunk.get("doc_status") == "ACTIVE":
+                lines.append(
+                    f"[{chunk.get('doc_key')} {chunk.get('doc_version')}] {chunk.get('content')}"
+                )
+    return "\n".join(lines)[:4000]   # cap to stay within the token budget
 
 
 def _get_embedder() -> EmbeddingProvider:
@@ -216,56 +259,69 @@ async def executor_node(state: WorkflowState) -> dict:
 
 async def verification_node(state: WorkflowState) -> dict:
     """
-    Run deterministic arithmetic checks (no LLM) + cross-family grounding (Gemini).
-    Stores results in state["verification_report"] for risk_node and finalize_node.
+    Two-layer verification. Stores state["verification_report"] for risk_node / finalize_node.
+
+    Layer 1 — deterministic (no LLM): independent Decimal recomputation of the total,
+              budget, mandatory fields.
+    Layer 2 — grounding: tier_reasoning writes a rationale as claims; code compares its
+              stated facts with the tool results; tier_verifier (another model family)
+              checks every claim against the tool results + policy excerpts.
+
+    Fails closed: if the rationale cannot be written, the verifier cannot be reached, its
+    answer is invalid, or any claim is unsupported, grounding_ok is False and risk_node
+    refuses auto-approval.
     """
     extracted = state.get("extracted_request") or {}
     tool_results = state.get("tool_results") or {}
+    done = _done_tools(state)
 
-    # 1. Deterministic checks (no LLM)
+    # Layer 1: deterministic checks (no LLM)
     det_result = _det_verifier.run(
         extracted=extracted,
         tool_results=tool_results,
         fx_rate=state.get("fx_rate") or 1.0,
+        reported_total=state.get("total_usd"),
     )
 
-    # 2. Cross-family grounding — build a brief recommendation summary to verify
-    # We use retrieval context as the policy evidence
-    retrieval_results = state.get("retrieval_results") or []
-    policy_context = "\n\n".join(
-        c.get("content", "")
-        for rr in retrieval_results
-        for c in rr.get("chunks", [])
-        if c.get("crag_grade") == "CORRECT"
-    )[:3000]  # Cap context to stay within token budget
+    # Layer 2: synthesis → contradiction check → cross-family grounding
+    evidence = _evidence(state, done)
+    claims: list[str] = []
+    grounding_flags: list[str] = []
+    unsupported: list[str] = []
+    ratio, tokens = 0.0, 0
 
-    # Build a summary of the key claims to verify
-    vendor = extracted.get("vendor_name", "unknown vendor")
-    cost_center = extracted.get("cost_center", "unknown")
-    summary = (
-        f"Vendor {vendor} is approved for procurement. "
-        f"Total cost {state.get('total_usd') or 'unknown'} USD is within budget. "
-        f"Cost center {cost_center} has sufficient funds. "
-        f"This purchase complies with the active procurement policy."
-    )
+    try:
+        synthesis, tokens = await _synthesizer.synthesize(extracted, evidence)
+        claims = synthesis.claims
+        grounding_flags = contradictions(synthesis, done, state.get("total_usd"))
+    except Exception as exc:
+        logger.error("Rationale synthesis failed", extra={"error": str(exc)})
+        grounding_flags = ["Rationale could not be generated — nothing could be verified"]
 
-    if policy_context:
-        ground_ratio, unsupported = await _grounding_verifier.verify(summary, policy_context)
-    else:
-        # No retrieved context — skip grounding (perfect score, no claims to dispute)
-        ground_ratio, unsupported = 1.0, []
+    if claims:
+        ratio, unsupported = await _grounding_verifier.verify("\n".join(claims), evidence)
+    if grounding_flags:
+        ratio = 0.0   # a rationale that contradicts the tools earns no grounding credit
 
     report = {
         "math_ok": det_result.math_ok,
         "budget_ok": det_result.budget_ok,
         "schema_ok": det_result.schema_ok,
+        "stated_total_ok": det_result.stated_total_ok,
         "det_flags": det_result.flags,
         "det_all_pass": det_result.all_pass,
-        "supported_claim_ratio": ground_ratio,
+        "claims": claims,
+        "supported_claim_ratio": ratio,
         "unsupported_claims": unsupported,
+        "grounding_flags": grounding_flags,
+        # Every claim supported AND nothing contradicts the tool results
+        "grounding_ok": bool(claims) and ratio == 1.0 and not grounding_flags,
     }
 
-    return {"verification_report": report}
+    return {
+        "verification_report": report,
+        "total_tokens": state.get("total_tokens", 0) + tokens,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -309,17 +365,23 @@ async def risk_node(state: WorkflowState) -> dict:
         blocks.append("Deterministic math/schema check failed — Tier 0 blocked")
     if state.get("retrieval_error"):
         blocks.append("Policy retrieval failed — Tier 0 blocked")
+    if not verification_report.get("grounding_ok", False):   # missing = not verified
+        blocks.append("Grounding verification failed — Tier 0 blocked")
     if blocks and tier == RiskTier.TIER_0:
         tier = RiskTier.TIER_1
+
+    # Outright blocks. A blacklisted vendor can never be approved by anyone, and a
+    # total that fails the independent recomputation can never be paid.
+    blocked_reason = None
+    if vendor_status == "BLACKLISTED":
+        blocked_reason = BLOCK_VENDOR
+    elif verification_report.get("math_ok") is False:
+        blocked_reason = BLOCK_MATH
 
     update: dict = {
         "risk_tier": tier.value,
         "risk_reasons": reasons + blocks,
-        # A blacklisted vendor can never be approved by anyone — stop here.
-        "blocked_reason": (
-            "Vendor is blacklisted — purchase orders are not allowed"
-            if vendor_status == "BLACKLISTED" else None
-        ),
+        "blocked_reason": blocked_reason,
     }
 
     # A reviewer edit is being re-checked in this pass: record the outcome, and if the
@@ -364,6 +426,7 @@ async def approval_gate_node(state: WorkflowState) -> dict:
     return {
         "approval_decision": answer["decision"],
         "reviewer_note": answer.get("reviewer_note"),
+        "reviewer_id": answer.get("reviewer_id"),
         "edited_args": answer.get("edited_args"),
         "last_edit": None,   # set again by apply_edit_node if this decision is an edit
     }
@@ -422,6 +485,9 @@ async def post_approval_node(state: WorkflowState) -> dict:
     approved = state.get("risk_tier") == "TIER_0" or decision in ("APPROVED", "EDITED")
     if not approved:
         logger.error("post_approval_node reached without approval — no tools run")
+        return {}
+    if (state.get("verification_report") or {}).get("math_ok") is False:
+        logger.error("post_approval_node reached with a failed math check — no tools run")
         return {}
 
     plan = ExecutionPlan.model_validate(state["execution_plan"])
@@ -506,7 +572,7 @@ async def finalize_node(state: WorkflowState) -> dict:
         policy_conflicts=policy_conflicts,
         tool_success_rate=s_tool,
         deterministic_pass=verification_report.get("det_all_pass", True),
-        supported_claim_ratio=verification_report.get("supported_claim_ratio", 1.0),
+        supported_claim_ratio=verification_report.get("supported_claim_ratio", 0.0),
         schema_first_pass=verification_report.get("schema_ok", True),
     )
 
@@ -515,6 +581,22 @@ async def finalize_node(state: WorkflowState) -> dict:
     risk_tier = state.get("risk_tier")
     blocked = state.get("blocked_reason")
     edited = state.get("original_quantity") is not None
+
+    # What was checked, and what failed — shown to the reviewer and kept in the packet
+    claims = verification_report.get("claims") or []
+    unsupported = verification_report.get("unsupported_claims") or []
+    verification = VerificationReport(
+        math_verified=verification_report.get("math_ok", False),
+        budget_sufficient=verification_report.get("budget_ok"),
+        all_citations_valid=verification_report.get("grounding_ok", False),
+        schema_valid=verification_report.get("schema_ok", False),
+        total_claims=len(claims),
+        supported_claims=len(claims) - len(unsupported),
+        supported_claim_ratio=verification_report.get("supported_claim_ratio", 0.0),
+        unsupported_claims=unsupported,
+        flags=(verification_report.get("det_flags") or [])
+        + (verification_report.get("grounding_flags") or []),
+    )
     if approval_decision == "REJECTED" or blocked:
         status = WorkflowStatus.REJECTED
     elif po_number:
@@ -540,7 +622,8 @@ async def finalize_node(state: WorkflowState) -> dict:
         risk_tier=state.get("risk_tier"),
         risk_reasons=(state.get("risk_reasons") or []) + ([blocked] if blocked else []),
         approval_mode=(
-            "POLICY_BLOCKED" if blocked
+            "VERIFICATION_BLOCKED" if blocked == BLOCK_MATH
+            else "POLICY_BLOCKED" if blocked
             else "HUMAN_REJECTED" if approval_decision == "REJECTED"
             else "HUMAN_EDITED" if edited
             else "AUTO_TIER_0" if risk_tier == "TIER_0"
@@ -554,6 +637,8 @@ async def finalize_node(state: WorkflowState) -> dict:
         po_number=po_number,
         degraded_tools=degraded_tools,
         failed_tools=failed_tools,
+        verification=verification,
+        rationale=" ".join(f"{c}." for c in claims) or None,
         ers=ers,
         total_tokens=state.get("total_tokens"),
         created_at=datetime.utcnow(),

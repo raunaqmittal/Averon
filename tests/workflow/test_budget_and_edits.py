@@ -13,17 +13,20 @@ import psycopg
 import pytest
 
 from averon.approval.approval_service import ApprovalService, NotAwaitingApprovalError
-from averon.orchestration.runner import apply_decision, recover_runs
+from averon.orchestration.runner import recover_runs
 from averon.tools.erp_db import ERPDatabaseTools
 from tests.workflow.helpers import (
     KEYBOARDS,
+    LAPTOPS,
     MICE,
     PINNED_EUR_RATE,
     READ_PATH,
     SAAS_EUR,
+    apply_decision,
     executed_nodes,
     extracted,
     llm_plan,
+    reviewer,
     rows,
     start,
 )
@@ -34,8 +37,6 @@ GATE = "approval_gate_node"
 RECHECK = ["apply_edit_node", "executor_node", "verification_node", "risk_node"]
 PO_TAIL = ["post_approval_node", "finalize_node"]
 
-LAPTOPS = extracted(vendor_name="Dell Technologies", item_description="laptops",
-                    quantity=5, unit_price=1200.0)                       # $6,000 → Tier 2
 LEGAL_BOOKS = extracted(item_description="law books", quantity=1, unit_price=2500.0,
                         cost_center="LEGAL")                             # $2,500 → Tier 1
 BLACKLISTED = extracted(vendor_name="ShadowTech Industries", item_description="servers",
@@ -171,7 +172,8 @@ async def test_edit_decrease_recalculates_with_recorded_fx_rate(run, app, clean_
     }]
     [decided] = _audit(clean_db, wf, "APPROVAL_DECIDED")
     assert decided == {"decision": "EDITED", "reviewer_note": "only 15 seats needed",
-                       "edited_args": {"quantity": 15}}
+                       "edited_args": {"quantity": 15},
+                       "reviewer_email": "finance@averon.test", "reviewer_role": "FINANCE"}
     assert _audit(clean_db, wf, "BUDGET_RESERVED")[0]["amount_usd"] == "7323.75"
     assert _approval(clean_db, wf)["edited_args"] == {"quantity": 15}
 
@@ -400,7 +402,7 @@ async def test_edit_saved_then_crash_is_finished_once_at_startup(run, app, clean
     """The reviewer's edit was recorded, then the process died before the graph resumed."""
     graph = app.state.graph
     wf = (await run(SAAS_EUR, llm_plan(fx=True))).values["workflow_id"]
-    await ApprovalService().decide(wf, _edit(15))
+    await ApprovalService().decide(wf, _edit(15), await reviewer())
 
     await recover_runs(graph)
     await recover_runs(graph)                                        # a second restart

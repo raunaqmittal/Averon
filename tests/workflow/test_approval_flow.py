@@ -17,7 +17,6 @@ import pytest
 
 from averon.orchestration import nodes
 from averon.orchestration.graph import NotAwaitingApprovalError
-from averon.orchestration.runner import apply_decision
 from averon.schemas.plan import ExecutionPlan
 from averon.schemas.request import ExtractedRequest
 from tests.conftest import ingest_policies
@@ -27,6 +26,7 @@ from tests.workflow.helpers import (
     READ_PATH,
     SAAS_EUR,
     SHADOW,
+    apply_decision,
     executed_nodes,
     extracted,
     llm_plan,

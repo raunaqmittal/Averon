@@ -18,9 +18,9 @@ Averon is an agentic AI workflow service for **Procurement, Vendor Approval, and
 | Agent Orchestration | LangGraph 1.x | Working end to end (`state.py`, `nodes.py`, `graph.py`, `runner.py`); Postgres checkpointer attached via `app.state.graph` |
 | Tracing & Observability | LangSmith | Wired in `src/averon/llm/gateway.py` via conditional `@traceable` (`LANGSMITH_TRACING=true`) |
 | LLM Routing | LiteLLM SDK | Implemented in `LLMGateway` (Groq primary/fallback, Gemini verifier, retry/backoff) |
-| Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | `001_initial_schema.sql` applied to Neon + seeded. **`002_persistence.sql` is NOT yet applied to Neon** (local test DB only) |
+| Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | `001_initial_schema.sql` applied to Neon + seeded. **`002_persistence.sql` and `003_auth.sql` are NOT yet applied to Neon** (local test DB only) |
 | RAG | `pgvector` HNSW + `tsvector` GIN, SQL RRF, CRAG grading | Implemented in `src/averon/retrieval/` (`parser`, `chunker`, `embedder`, `store`, `crag`) |
-| Auth | Bearer API key | `verify_api_key()` in `api/middleware.py` (defined; **still not wired** into workflow/approval routes — roadmap Step 7) |
+| Auth | Bearer API key per user | `current_user` / `reviewer` dependencies in `api/middleware.py` on every business route; keys SHA-256 hashed in `users`; roles REQUESTER / MANAGER / FINANCE / ADMIN; reviewer authority checked in `ApprovalService.decide()` |
 | Evaluation | ProcureBench-35 + ablations | `evals/procurebench/cases.json` (35 cases) written; `run_eval.py` & `ablations.py` still need API/schema alignment (roadmap Step 11) |
 | Frontend | React 18 + TypeScript + Vite | Implemented (`frontend/`); plain CSS (no Tailwind), builds cleanly (`dist/`), Cloudflare Pages config ready |
 | Packaging | `uv` + `pyproject.toml` | Active (`src` layout) |
@@ -41,11 +41,11 @@ src/averon/           ← Main Python package (src layout)
   api/                ← FastAPI layer (ONLY module that imports fastapi)
   schemas/            ← Pydantic v2 data contracts
   llm/                ← LiteLLM gateway (LangSmith @traceable) + prompt templates
-  db/                 ← psycopg3 pool, SQL migrations (001, 002), workflow_store.py (durable run records), audit.py (append-only audit)
+  db/                 ← psycopg3 pool, SQL migrations (001–003), workflow_store.py (durable run records), audit.py (append-only audit), users.py (API-key lookup)
   retrieval/          ← RAG pipeline (parser, chunker, embedder, store, crag)
   tools/              ← External tool registry (registry + bind_args, erp_db, fx_api, math_engine, notifier [stub])
   planner/            ← Intent extraction + DAG planning
-  verification/       ← Deterministic checks + cross-family grounding + ERS
+  verification/       ← Independent deterministic checks + synthesis (rationale as claims) + cross-family grounding + ERS
   approval/           ← Risk engine + approval service (row-locked reviewer decisions)
   orchestration/      ← LangGraph (ONLY module that imports langgraph): state, nodes, graph, runner (run / apply decision / startup recovery)
 ```
@@ -62,7 +62,9 @@ src/averon/           ← Main Python package (src layout)
 
 4. **All arithmetic in Python `Decimal`.** LLMs cannot do math. Core precision arithmetic lives in `src/averon/tools/math_engine.py` and checks live in `src/averon/verification/deterministic.py`.
 
-5. **Cross-family verification only.** Groq output is verified by Gemini (not the same Groq model). Never same-model self-checking.
+5. **Cross-family verification only.** Groq output is verified by Gemini (not the same Groq model). Never same-model self-checking. Verification **fails closed**: a verifier error, timeout, malformed reply or unsupported claim blocks auto-approval — never score an unverified claim as supported.
+
+   **Auth is mandatory.** Every route under `/api/v1` must depend on `CurrentUser` or `Reviewer` (`api/dependencies.py`). `tests/security/test_auth.py` holds the route inventory and fails if a route is added without updating it. Never add an "auth disabled" mode, and never return exception text in an error body.
 
 6. **Mutating tools only after `interrupt()`.** All tool calls that write to DB or external APIs must live in `post_approval_node`, never in or before `risk_node`. Tier 1/2 pause in `approval_gate_node`, which calls `interrupt()` and nothing else: LangGraph re-executes the interrupted node on resume, so that node must stay free of side effects. Tier 0 routes straight from `risk_node` to `post_approval_node`. Resume only through `resume_with_decision()` in `orchestration/graph.py`.
 
@@ -96,9 +98,9 @@ Employee submits a natural-language purchase request. The agent:
 
 ## Implementation Status & Known Verification State
 
-**Hardening roadmap Steps 0–6 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
+**Hardening roadmap Steps 0–8 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
 
-**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **222 tests pass** (115 unit, 28 integration, 79 workflow); `ruff` clean; `mypy` 0 errors.
+**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **309 tests pass** (148 unit, 28 integration, 99 workflow, 34 security); `ruff` clean; `mypy` 0 errors.
 
 | Roadmap step | What it delivered | Status |
 |---|---|---|
@@ -109,17 +111,19 @@ Employee submits a natural-language purchase request. The agent:
 | 4 | `approval_gate_node` with `interrupt()`; Tier 0 → PO node; clarification exit | ✅ Done |
 | 5 | `workflow_runs`, `tool_invocations`, `approval_requests`, append-only `audit_logs`; row-locked approvals; atomic idempotent PO; startup recovery | ✅ Done |
 | 6 | Budget reservation inside the PO transaction; reviewer quantity edits re-run all checks; blacklisted vendors hard-blocked | ✅ Done |
-| 7 | Auth with roles on every business route; clean error bodies; `migrate.py` password redaction | ⏳ Next |
-| 8–9 | Real deterministic math check; real grounding (synthesis + Gemini); retrieval quality and policy-conflict rule | ⏳ Pending |
+| 7 | API-key auth with roles on every business route; reviewer authority + identity on approvals; safe error bodies; credentials removed from script output | ✅ Done |
+| 8 | Independent deterministic total check; synthesis + cross-family grounding against tool results and policy text; fail-closed | ✅ Done |
+| 9 | Retrieval quality: OR tsquery, HNSW, policy-conflict rule, batched CRAG, citations in the packet | ⏳ Next |
 | 10–12 | Seed/ingest alignment, rate limit, prompt guard; ProcureBench + ablations runnable; CI with Postgres | ⏳ Pending |
 | 13–14 | Read endpoints for the UI; frontend rebuild | ⏳ Pending |
 | 15–17 | Docker/deploy fixes, deployment, final docs | ⏳ Pending |
 
 **Still true — do not assume otherwise:**
-- No authentication on business routes: anyone can submit, approve or reject.
-- `DeterministicVerifier.verify_arithmetic` compares a number with itself (never fails); `GroundingVerifier` checks a hardcoded sentence and fails open; policy-conflict detection cannot fire.
-- No real LLM call has been made by the new code paths; nothing is deployed; migration 002 is not on Neon.
-- The frontend does not send an auth header and does not know the `AWAITING_CLARIFICATION` status.
+- Policy-conflict detection cannot fire, the lexical search leg rarely matches, and retrieval quality is unproven (Step 9).
+- Rate limits and the prompt-injection guard are configured but unused (Step 10).
+- No real LLM call has been made by the new code paths; nothing is deployed; migrations 002 and 003 are not on Neon and no users are seeded there.
+- The frontend sends no API key (every call returns 401) and does not know the `AWAITING_CLARIFICATION` status (Step 14).
+- Tests must never reach a real LLM: `tests/conftest.py` blocks it. Fake the gateway (`FakeGateway`) instead.
 
 ## Common Commands
 ```bash
@@ -138,7 +142,7 @@ npm run dev
 
 # Tests need a local pgvector Postgres on port 5433 (integration + workflow suites):
 #   PowerShell: $env:AVERON_DB_PORT = "5433"; docker compose up db -d
-uv run pytest tests/ -v          # all 222 tests
+uv run pytest tests/ -v          # all 309 tests
 
 # Unit tests only (no database needed)
 uv run pytest tests/unit/ -v
@@ -149,7 +153,7 @@ uv run mypy src/averon/ --ignore-missing-imports
 
 # DB migrations, seeding & policy ingestion
 uv run python scripts/migrate.py
-uv run python scripts/seed_db.py
+uv run python scripts/seed_db.py     # also creates demo users from DEMO_*_API_KEY env vars
 uv run python scripts/ingest.py
 
 # Offline demo CLI showcase

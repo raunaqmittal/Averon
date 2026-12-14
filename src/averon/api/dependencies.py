@@ -10,7 +10,7 @@ from typing import Annotated, Any
 from fastapi import Depends, Request
 from psycopg import AsyncConnection
 
-from averon.api.middleware import verify_api_key
+from averon.api.middleware import User, current_user, reviewer
 from averon.config import Settings, get_settings
 from averon.db.pool import get_connection
 
@@ -30,6 +30,7 @@ def _get_graph(request: Request) -> Any:
 # Example: async def my_route(db: DBConn, settings: AppSettings): ...
 DBConn = Annotated[AsyncConnection, Depends(_get_db_connection)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
-AuthToken = Annotated[str, Depends(verify_api_key)]
+CurrentUser = Annotated[User, Depends(current_user)]   # any authenticated user
+Reviewer = Annotated[User, Depends(reviewer)]          # MANAGER / FINANCE / ADMIN only
 Graph = Annotated[Any, Depends(_get_graph)]
 

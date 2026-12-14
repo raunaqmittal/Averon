@@ -46,8 +46,6 @@ services:
         sync: false
       - key: NEON_POOL_URL
         sync: false
-      - key: API_KEY
-        sync: false
 
       # Optional: LangSmith tracing (set sync: false in dashboard)
       - key: LANGSMITH_TRACING

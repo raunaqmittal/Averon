@@ -83,3 +83,14 @@ def get_logger(name: str) -> logging.Logger:
     """
     return logging.getLogger(name)
 
+
+
+def safe_db_label(database_url: str) -> str:
+    """
+    Describe a database URL for logs/console WITHOUT the username or password.
+    'postgresql://user:secret@host.neon.tech/db?sslmode=require' → 'host.neon.tech/db'
+    """
+    from urllib.parse import urlparse
+
+    parsed = urlparse(database_url)
+    return f"{parsed.hostname or 'unknown-host'}{parsed.path}"

@@ -54,6 +54,7 @@ class WorkflowState(TypedDict):
     approval_decision: str | None   # "APPROVED" | "EDITED" | "REJECTED"
     edited_args: dict | None        # Reviewer's modified args (EDITED only): {"quantity": n}
     reviewer_note: str | None
+    reviewer_id: str | None         # authenticated user who made the latest decision
     original_quantity: float | None # quantity before the first reviewer edit
     original_total_usd: str | None  # total before the first reviewer edit
     last_edit: dict | None          # the edit applied in this resume (for the audit trail)

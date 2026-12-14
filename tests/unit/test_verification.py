@@ -9,6 +9,7 @@ import pytest
 
 from averon.verification.deterministic import DeterministicVerifier
 from averon.verification.grounding import GroundingVerifier, _extract_claims_from_summary
+from averon.verification.synthesis import Synthesis
 
 # ---------------------------------------------------------------------------
 # DeterministicVerifier tests
@@ -196,27 +197,31 @@ class TestGroundingVerifier:
 
     @pytest.mark.asyncio
     @pytest.mark.unit
-    async def test_verify_llm_error_returns_perfect_score(self):
-        """If LLM call fails, grounding defaults to 1.0 (don't block on infra failure)."""
+    async def test_verify_llm_error_fails_closed(self):
+        """Changed in roadmap Step 8 (was test_verify_llm_error_returns_perfect_score, which
+        asserted a 1.0 score when the verifier was down). An unverified claim is not a
+        supported claim: the score is 0.0 and every claim is reported as unsupported."""
         mock_gw = AsyncMock()
         mock_gw.complete = AsyncMock(side_effect=Exception("LLM error"))
 
         verifier = GroundingVerifier(mock_gw, _fake_settings())
         ratio, unsupported = await verifier.verify("Some claims.", "Some context.")
-        assert ratio == 1.0
-        assert unsupported == []
+        assert ratio == 0.0
+        assert unsupported == ["Some claims"]
 
     @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_verify_empty_summary_skips_llm(self):
-        """Empty summary has no claims → returns (1.0, []) without calling LLM."""
+        """Empty summary has no claims → no LLM call. Changed in roadmap Step 8: the score
+        is 0.0, not 1.0 — nothing was verified, so nothing counts as supported."""
         mock_gw = AsyncMock()
         mock_gw.complete = AsyncMock()
 
         verifier = GroundingVerifier(mock_gw, _fake_settings())
         ratio, unsupported = await verifier.verify("", "Policy context.")
         mock_gw.complete.assert_not_called()
-        assert ratio == 1.0
+        assert ratio == 0.0
+        assert unsupported == []
 
 
 # ---------------------------------------------------------------------------
@@ -244,8 +249,14 @@ async def test_verification_node_happy_path():
         "policy_conflict_detected": False,
     }
 
-    with patch("averon.orchestration.nodes._grounding_verifier") as mock_gv:
+    # Roadmap Step 8 added a synthesis step before grounding, so it is faked here too
+    rationale = Synthesis(claims=["The cost center budget was checked"])
+    with (
+        patch("averon.orchestration.nodes._grounding_verifier") as mock_gv,
+        patch("averon.orchestration.nodes._synthesizer") as mock_syn,
+    ):
         mock_gv.verify = AsyncMock(return_value=(1.0, []))
+        mock_syn.synthesize = AsyncMock(return_value=(rationale, 25))
         result = await verification_node(state)
 
     assert "verification_report" in result
@@ -254,6 +265,8 @@ async def test_verification_node_happy_path():
     assert report["schema_ok"] is True
     assert report["det_all_pass"] is True
     assert report["supported_claim_ratio"] == 1.0
+    assert report["grounding_ok"] is True
+    assert result["total_tokens"] == 25
 
 
 @pytest.mark.asyncio

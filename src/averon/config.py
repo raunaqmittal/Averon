@@ -78,12 +78,14 @@ class Settings(BaseSettings):
     """Connection pool size. Keep small on Render Free (512 MB RAM)."""
 
     # -------------------------------------------------------------------------
-    # API Authentication
-    # Leave empty in development to bypass auth (all requests pass through).
-    # In production: set a strong random key.
-    # Generate: python -c "import secrets; print(secrets.token_urlsafe(32))"
+    # API Authentication — one API key per user (users table, SHA-256 hashed).
+    # These three keys are only read by scripts/seed_db.py to create the demo users.
+    # Generate each: python -c "import secrets; print(secrets.token_urlsafe(32))"
+    # There is no "auth disabled" mode.
     # -------------------------------------------------------------------------
-    api_key: str = ""
+    demo_requester_api_key: str = ""
+    demo_manager_api_key: str = ""
+    demo_finance_api_key: str = ""
 
     # -------------------------------------------------------------------------
     # LangSmith Observability (Phase 8 — set these when ready to enable tracing)

@@ -20,7 +20,9 @@ from averon.db.pool import get_connection
 _approvals = ApprovalService()
 
 
-async def create_run(workflow_id: str, raw_request: str, idempotency_key: str) -> str:
+async def create_run(
+    workflow_id: str, raw_request: str, idempotency_key: str, user_id: str | None = None
+) -> str:
     """
     Insert the workflow_runs row (status RUNNING).
     Returns the id of the workflow that owns this idempotency key — a different id
@@ -29,12 +31,12 @@ async def create_run(workflow_id: str, raw_request: str, idempotency_key: str) -
     async with get_connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(
             """
-            INSERT INTO workflow_runs (id, thread_id, idempotency_key, raw_request)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO workflow_runs (id, thread_id, idempotency_key, raw_request, user_id)
+            VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING id
             """,
-            (workflow_id, workflow_id, idempotency_key, raw_request),
+            (workflow_id, workflow_id, idempotency_key, raw_request, user_id),
         )
         if await cur.fetchone() is None:
             await cur.execute(
@@ -43,7 +45,10 @@ async def create_run(workflow_id: str, raw_request: str, idempotency_key: str) -
             existing = await cur.fetchone()
             return str(existing[0])  # type: ignore[index]
 
-        await write_audit(cur, workflow_id, "USER", "WORKFLOW_SUBMITTED", {"request": raw_request})
+        await write_audit(
+            cur, workflow_id, "USER", "WORKFLOW_SUBMITTED", {"request": raw_request},
+            actor_id=user_id,
+        )
         return workflow_id
 
 
@@ -124,7 +129,10 @@ async def sync_run(workflow_id: str, state: dict, paused: bool) -> str:
 
         # Reviewer edit applied in this resume: original → edited values and the outcome
         if state.get("last_edit"):
-            await write_audit(cur, workflow_id, "REVIEWER", "REQUEST_EDITED", state["last_edit"])
+            await write_audit(
+                cur, workflow_id, "REVIEWER", "REQUEST_EDITED", state["last_edit"],
+                actor_id=state.get("reviewer_id"),
+            )
 
         if paused:
             await _approvals.open_request(cur, workflow_id, state)
@@ -152,7 +160,7 @@ async def get_run(workflow_id: str) -> dict | None:
     async with get_connection() as conn, conn.cursor() as cur:
         await cur.execute(
             """
-            SELECT w.status, w.risk_tier, w.final_packet_json, a.risk_reasons
+            SELECT w.status, w.risk_tier, w.final_packet_json, a.risk_reasons, w.user_id
             FROM workflow_runs w
             LEFT JOIN approval_requests a ON a.workflow_id = w.id
             WHERE w.id = %s
@@ -163,7 +171,7 @@ async def get_run(workflow_id: str) -> dict | None:
     if row is None:
         return None
     return {"status": row[0], "risk_tier": row[1], "final_packet": row[2],
-            "risk_reasons": row[3] or []}
+            "risk_reasons": row[3] or [], "user_id": str(row[4]) if row[4] else None}
 
 
 async def running_ids() -> list[str]:

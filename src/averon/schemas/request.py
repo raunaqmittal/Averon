@@ -65,6 +65,11 @@ class ExtractedRequest(BaseModel):
         default=None, description="ISO 4217 currency code (e.g., USD, EUR)."
     )
     cost_center: str | None = None
+    stated_total: float | None = Field(
+        default=None,
+        description="Total amount the requester explicitly wrote, in the request's currency. "
+                    "Checked against quantity × unit price by the deterministic verifier.",
+    )
     needed_by_date: date | None = None
     handles_pii: bool = False
 
