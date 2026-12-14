@@ -10,6 +10,18 @@ Averon is an agentic AI workflow service for **Procurement, Vendor Approval, and
 - Evaluation & tracing (ProcureBench-35 dataset + ablation scripts in `evals/`, optional LangSmith `@traceable`)
 - Production deployment blueprint ($0 target stack: Render Free + Neon Free + Cloudflare Pages)
 
+### Minimal Implementation Principle
+
+Before creating a new file, class, abstraction, dependency or configuration option, check whether the requirement can be satisfied cleanly using the existing implementation.
+
+Prefer the smallest readable change that fully satisfies the current roadmap requirement.
+
+Do not optimize for maximum architectural sophistication. Optimize for correctness, security, maintainability and simplicity.
+
+If a proposed change adds significant complexity, explain why it is necessary before implementing it.
+
+Never trade essential security, validation, reliability or test coverage for fewer lines of code.
+
 ## Stack
 | Layer | Technology | Current Implementation Status |
 |---|---|---|
