@@ -26,7 +26,11 @@ class NotAwaitingApprovalError(Exception):
 
 class ApprovalService:
     async def open_request(self, cur: AsyncCursor, workflow_id: str, state: dict) -> None:
-        """Create the PENDING approval request for a paused workflow (once per workflow)."""
+        """
+        Open the PENDING approval request for a paused workflow.
+        If the workflow pauses again after an edit raised its tier, the same row is
+        re-opened with the new required role and amounts (history stays in audit_logs).
+        """
         extracted = state.get("extracted_request") or {}
         proposed = {
             "vendor_name": extracted.get("vendor_name"),
@@ -38,7 +42,11 @@ class ApprovalService:
             INSERT INTO approval_requests
                 (workflow_id, required_role, action_name, proposed_args, risk_reasons, expires_at)
             VALUES (%s, %s, 'create_purchase_order', %s, %s, NOW() + make_interval(hours => %s))
-            ON CONFLICT (workflow_id) DO NOTHING
+            ON CONFLICT (workflow_id) DO UPDATE
+                SET status = 'PENDING', required_role = EXCLUDED.required_role,
+                    proposed_args = EXCLUDED.proposed_args, risk_reasons = EXCLUDED.risk_reasons,
+                    expires_at = EXCLUDED.expires_at, decided_at = NULL
+                WHERE approval_requests.status <> 'PENDING'
             RETURNING id
             """,
             (
@@ -50,7 +58,10 @@ class ApprovalService:
             ),
         )
         if await cur.fetchone():
-            await write_audit(cur, workflow_id, "SYSTEM", "APPROVAL_REQUESTED", proposed)
+            await write_audit(
+                cur, workflow_id, "SYSTEM", "APPROVAL_REQUESTED",
+                {**proposed, "required_role": REQUIRED_ROLE[state["risk_tier"]]},
+            )
 
     async def decide(self, workflow_id: str, decision: dict) -> None:
         """
@@ -87,7 +98,8 @@ class ApprovalService:
             )
             await write_audit(
                 cur, workflow_id, "REVIEWER", "APPROVAL_DECIDED",
-                {"decision": decision["decision"], "reviewer_note": decision.get("reviewer_note")},
+                {"decision": decision["decision"], "reviewer_note": decision.get("reviewer_note"),
+                 "edited_args": decision.get("edited_args") or {}},
             )
 
     async def decided(self, workflow_id: str) -> dict | None:

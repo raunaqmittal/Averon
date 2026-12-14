@@ -16,7 +16,7 @@ import pytest
 
 from averon.db import workflow_store as store
 from averon.tools import erp_db
-from averon.tools.erp_db import ERPDatabaseTools
+from averon.tools.erp_db import ERPDatabaseTools, InsufficientBudgetError, VendorBlockedError
 
 pytestmark = pytest.mark.integration
 
@@ -29,11 +29,21 @@ async def _new_run() -> str:
     return workflow_id
 
 
-def _create(workflow_id: str, key: str, amount: float = 380.00):
+def _create(workflow_id: str, key: str, amount: float = 380.00,
+            cost_center: str = "IT-HARDWARE", vendor_id: str = "CDW-001"):
     return ERPDatabaseTools().create_purchase_order(
-        vendor_id="CDW-001", cost_center="IT-HARDWARE", amount_usd=amount,
+        vendor_id=vendor_id, cost_center=cost_center, amount_usd=amount,
         idempotency_key=key, workflow_id=workflow_id, description="4 x mice",
     )
+
+
+def _budget(db_url: str, cost_center: str) -> tuple[Decimal, Decimal]:
+    """(reserved_usd, available_usd) straight from the table."""
+    with psycopg.connect(db_url) as conn:
+        return conn.execute(
+            "SELECT reserved_usd, allocated_usd - spent_usd - reserved_usd "
+            "FROM enterprise_budgets WHERE cost_center = %s", (cost_center,)
+        ).fetchone()
 
 
 def _pos(db_url: str) -> list[tuple]:
@@ -145,3 +155,88 @@ async def test_audit_log_is_append_only(db):
             "SELECT COUNT(*) FROM audit_logs WHERE workflow_id = %s", (workflow_id,)
         ).fetchone()[0]
     assert count == 1
+
+
+# ---------------------------------------------------------------------------
+# Budget reservation (roadmap Step 6) — same transaction as the PO
+# ---------------------------------------------------------------------------
+
+async def test_po_reserves_budget_and_audits_it(db):
+    workflow_id = await _new_run()
+    assert _budget(db, "IT-HARDWARE") == (Decimal("0.00"), Decimal("28000.00"))
+
+    await _create(workflow_id, "key-1")
+
+    assert _budget(db, "IT-HARDWARE") == (Decimal("380.00"), Decimal("27620.00"))
+    with psycopg.connect(db) as conn:
+        [(payload,)] = conn.execute(
+            "SELECT payload_json FROM audit_logs WHERE event_type = 'BUDGET_RESERVED'"
+        ).fetchall()
+    assert payload == {"cost_center": "IT-HARDWARE", "amount_usd": "380.0",
+                       "reserved_after_usd": "380.00", "available_after_usd": "27620.00"}
+
+
+async def test_retry_with_same_key_reserves_only_once(db):
+    workflow_id = await _new_run()
+    for _ in range(3):
+        await _create(workflow_id, "key-1")
+
+    assert _budget(db, "IT-HARDWARE")[0] == Decimal("380.00")
+    assert len(_pos(db)) == 1
+
+
+async def test_po_over_budget_is_refused_and_nothing_is_kept(db):
+    workflow_id = await _new_run()                                  # RESEARCH-AI has $50
+    with pytest.raises(InsufficientBudgetError, match="Insufficient budget in RESEARCH-AI"):
+        await _create(workflow_id, "key-1", amount=50.01, cost_center="RESEARCH-AI")
+
+    assert _pos(db) == []
+    assert _budget(db, "RESEARCH-AI") == (Decimal("0.00"), Decimal("50.00"))
+
+
+async def test_po_for_exactly_the_available_budget_succeeds(db):
+    workflow_id = await _new_run()
+    await _create(workflow_id, "key-1", amount=50.00, cost_center="RESEARCH-AI")
+
+    assert _budget(db, "RESEARCH-AI") == (Decimal("50.00"), Decimal("0.00"))
+
+
+async def test_concurrent_pos_cannot_overspend_a_budget(db):
+    """LEGAL has $6,000 available. Ten $1,000 purchases at once: exactly six may succeed."""
+    workflow_id = await _new_run()
+    assert _budget(db, "LEGAL") == (Decimal("2000.00"), Decimal("6000.00"))
+
+    outcomes = await asyncio.gather(
+        *[_create(workflow_id, f"key-{i}", amount=1000.00, cost_center="LEGAL")
+          for i in range(10)],
+        return_exceptions=True,
+    )
+
+    assert sum(isinstance(o, str) for o in outcomes) == 6
+    assert sum(isinstance(o, InsufficientBudgetError) for o in outcomes) == 4
+    assert _budget(db, "LEGAL") == (Decimal("8000.00"), Decimal("0.00"))    # never negative
+    assert len(_pos(db)) == 6
+    assert sum(po[4] for po in _pos(db)) == Decimal("6000.00")
+
+
+async def test_rolled_back_po_releases_nothing_because_nothing_was_kept(db, monkeypatch):
+    async def broken_audit(*args, **kwargs):
+        raise RuntimeError("audit table unavailable")
+
+    monkeypatch.setattr(erp_db, "write_audit", broken_audit)
+    workflow_id = await _new_run()
+
+    with pytest.raises(RuntimeError):
+        await _create(workflow_id, "key-1")
+
+    assert _pos(db) == []
+    assert _budget(db, "IT-HARDWARE") == (Decimal("0.00"), Decimal("28000.00"))
+
+
+async def test_blacklisted_vendor_never_gets_a_po(db):
+    workflow_id = await _new_run()
+    with pytest.raises(VendorBlockedError, match="blacklisted"):
+        await _create(workflow_id, "key-1", vendor_id="SHADOW-001")
+
+    assert _pos(db) == []
+    assert _budget(db, "IT-HARDWARE")[0] == Decimal("0.00")

@@ -9,7 +9,7 @@ GET   /api/v1/approvals/pending                 Reviewer inbox — all AWAITING_
 import uuid
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from averon.api.dependencies import AppSettings, Graph
 from averon.approval.approval_service import NotAwaitingApprovalError
@@ -18,8 +18,16 @@ from averon.orchestration.runner import apply_decision
 router = APIRouter(prefix="/approvals", tags=["Approvals"])
 
 
+class EditedArgs(BaseModel):
+    """The only thing a reviewer may change. Totals are always recomputed server-side."""
+
+    model_config = ConfigDict(extra="forbid")   # vendor_id, amount_usd, ... → 422
+
+    quantity: float = Field(gt=0, le=1_000_000)
+
+
 class ApproveBody(BaseModel):
-    edited_args: dict | None = None   # Optional reviewer modifications
+    edited_args: EditedArgs | None = None   # Optional reviewer modification
     reviewer_note: str | None = None
 
 
@@ -56,7 +64,7 @@ async def approve_workflow(
     """
     decision = {
         "decision": "EDITED" if body.edited_args else "APPROVED",
-        "edited_args": body.edited_args or {},
+        "edited_args": body.edited_args.model_dump() if body.edited_args else {},
         "reviewer_note": body.reviewer_note,
     }
 

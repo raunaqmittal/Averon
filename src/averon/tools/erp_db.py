@@ -53,6 +53,14 @@ class BudgetRecord:
         return self.allocated_usd - self.spent_usd - self.reserved_usd
 
 
+class InsufficientBudgetError(Exception):
+    """The cost center cannot cover this purchase order."""
+
+
+class VendorBlockedError(Exception):
+    """The vendor is blacklisted — no purchase order may be created."""
+
+
 # ---------------------------------------------------------------------------
 # ERP tools
 # ---------------------------------------------------------------------------
@@ -144,9 +152,25 @@ class ERPDatabaseTools:
         Idempotent: if idempotency_key already exists, returns the existing PO number.
 
         PO number format: PO-{YYYY}-{NNNN} (e.g. PO-2026-0891), numbered by a DB sequence.
-        The PO row and its PO_CREATED audit row are written in one transaction.
+
+        ONE transaction: vendor check, PO insert, budget reservation and audit rows.
+        If any part fails, none of it is kept.
+          - VendorBlockedError       vendor is blacklisted right now
+          - InsufficientBudgetError  the cost center cannot cover the amount
         """
+        amount = Decimal(str(amount_usd))
+
         async with get_connection() as conn, conn.transaction(), conn.cursor() as cur:
+            # Re-read the vendor's CURRENT status (it may have changed while the request
+            # waited for approval). A blacklisted vendor never gets a PO.
+            await cur.execute(
+                "SELECT status FROM enterprise_vendors WHERE vendor_id = %s FOR SHARE",
+                (vendor_id,),
+            )
+            vendor = await cur.fetchone()
+            if vendor and vendor[0] == "BLACKLISTED":
+                raise VendorBlockedError(f"Vendor {vendor_id} is blacklisted — no PO allowed")
+
             # One atomic statement: insert, unless this idempotency key already has a PO.
             # The number comes from a sequence, so concurrent POs never share one.
             await cur.execute(
@@ -163,7 +187,7 @@ class ERPDatabaseTools:
                 RETURNING po_number
                 """,
                 (workflow_id or None, vendor_id, cost_center,
-                 Decimal(str(amount_usd)), idempotency_key, description),
+                 amount, idempotency_key, description),
             )
             row = await cur.fetchone()
 
@@ -181,11 +205,37 @@ class ERPDatabaseTools:
                 return existing[0]  # type: ignore[index]
 
             po_number = row[0]
-            # Same transaction as the insert: a PO never exists without its audit row
+
+            # Reserve the money — only reached for a NEW PO, so a retry never reserves twice.
+            # The WHERE clause is checked while this row is locked, so concurrent purchase
+            # orders queue up here and can never push the budget below zero.
+            await cur.execute(
+                """
+                UPDATE enterprise_budgets
+                SET reserved_usd = reserved_usd + %s, updated_at = NOW()
+                WHERE cost_center = %s
+                  AND allocated_usd - spent_usd - reserved_usd >= %s
+                RETURNING reserved_usd, allocated_usd - spent_usd - reserved_usd
+                """,
+                (amount, cost_center, amount),
+            )
+            budget = await cur.fetchone()
+            if budget is None:
+                # Raising rolls back the PO insert above
+                raise InsufficientBudgetError(
+                    f"Insufficient budget in {cost_center} for ${amount:,.2f}"
+                )
+
+            # Same transaction: a PO never exists without its reservation and audit rows
+            await write_audit(
+                cur, workflow_id or None, "AGENT", "BUDGET_RESERVED",
+                {"cost_center": cost_center, "amount_usd": str(amount),
+                 "reserved_after_usd": str(budget[0]), "available_after_usd": str(budget[1])},
+            )
             await write_audit(
                 cur, workflow_id or None, "AGENT", "PO_CREATED",
                 {"po_number": po_number, "vendor_id": vendor_id, "cost_center": cost_center,
-                 "amount_usd": str(Decimal(str(amount_usd)))},
+                 "amount_usd": str(amount)},
             )
 
         logger.info(

@@ -92,8 +92,8 @@ async def sync_run(workflow_id: str, state: dict, paused: bool) -> str:
             ),
         )
 
-        # One row per tool that ran. ON CONFLICT: steps recorded at the approval pause
-        # are not recorded again when the workflow finishes.
+        # One row per tool step. A step already recorded is only touched (and audited
+        # again) if its result changed — i.e. it was re-run after a reviewer edit.
         for step in (state.get("execution_plan") or {}).get("steps", []):
             result = results.get(step["step_id"])
             if result is None:
@@ -107,7 +107,10 @@ async def sync_run(workflow_id: str, state: dict, paused: bool) -> str:
                 INSERT INTO tool_invocations
                     (workflow_id, step_id, tool_name, args_json, result_json, status)
                 VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT (workflow_id, step_id) DO NOTHING
+                ON CONFLICT (workflow_id, step_id) DO UPDATE
+                    SET args_json = EXCLUDED.args_json, result_json = EXCLUDED.result_json,
+                        status = EXCLUDED.status, attempt_num = tool_invocations.attempt_num + 1
+                    WHERE tool_invocations.result_json IS DISTINCT FROM EXCLUDED.result_json
                 RETURNING id
                 """,
                 (workflow_id, step["step_id"], step["tool_name"],
@@ -118,6 +121,10 @@ async def sync_run(workflow_id: str, state: dict, paused: bool) -> str:
                     cur, workflow_id, "AGENT", "TOOL_EXECUTED",
                     {"tool": step["tool_name"], "step_id": step["step_id"], "status": tool_status},
                 )
+
+        # Reviewer edit applied in this resume: original → edited values and the outcome
+        if state.get("last_edit"):
+            await write_audit(cur, workflow_id, "REVIEWER", "REQUEST_EDITED", state["last_edit"])
 
         if paused:
             await _approvals.open_request(cur, workflow_id, state)

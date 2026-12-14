@@ -205,9 +205,11 @@ class TestRouting:
         state = _base_state(approval_decision="APPROVED")
         assert _route_after_approval(state) == "post_approval_node"
 
-    def test_edited_routes_to_post_approval(self):
+    def test_edited_routes_to_recheck(self):
+        # Changed in roadmap Step 6: an edit used to go straight to the PO node with the
+        # edit ignored. It now goes through apply_edit_node so every check runs again.
         state = _base_state(approval_decision="EDITED")
-        assert _route_after_approval(state) == "post_approval_node"
+        assert _route_after_approval(state) == "apply_edit_node"
 
     def test_rejected_routes_to_finalize(self):
         state = _base_state(approval_decision="REJECTED")

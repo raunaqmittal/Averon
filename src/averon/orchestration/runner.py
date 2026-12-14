@@ -13,7 +13,7 @@ import logging
 
 from averon.approval.approval_service import ApprovalService
 from averon.db import workflow_store as store
-from averon.orchestration.graph import APPROVAL_NODE, DECISIONS, resume_with_decision
+from averon.orchestration.graph import APPROVAL_NODE, resume_with_decision, validate_decision
 from averon.orchestration.state import WorkflowState
 
 logger = logging.getLogger(__name__)
@@ -52,10 +52,14 @@ async def run_workflow(graph, workflow_id: str, request_text: str, department: s
         "verification_report": None,
         "risk_tier": None,
         "risk_reasons": [],
+        "blocked_reason": None,
         "approval_id": None,
         "approval_decision": None,
         "edited_args": None,
         "reviewer_note": None,
+        "original_quantity": None,
+        "original_total_usd": None,
+        "last_edit": None,
         "final_packet": None,
         "terminal_status": None,
         "total_tokens": 0,
@@ -75,11 +79,10 @@ async def apply_decision(graph, workflow_id: str, decision: dict) -> dict:  # no
     """
     Record a reviewer's decision and resume the workflow. Returns the final state values.
 
-    Raises ValueError for an unknown decision, NotAwaitingApprovalError if the
+    Raises ValueError for an invalid decision or edit, NotAwaitingApprovalError if the
     workflow is not waiting for one (this is what stops double approvals).
     """
-    if decision.get("decision") not in DECISIONS:
-        raise ValueError(f"Invalid approval decision: {decision.get('decision')!r}")
+    validate_decision(decision)
 
     await _approvals.decide(workflow_id, decision)   # row-locked: only one caller gets past here
 

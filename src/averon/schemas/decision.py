@@ -114,6 +114,10 @@ class ProcurementDecisionPacket(BaseModel):
         description="'AUTO_TIER_0', 'HUMAN_APPROVED', 'HUMAN_EDITED', 'HUMAN_REJECTED'.",
     )
     human_edited: bool = False
+    original_quantity: float | None = Field(
+        default=None, description="Quantity requested before the reviewer edited it."
+    )
+    original_total_usd: float | None = None
     reviewer_note: str | None = None
 
     # Purchase order

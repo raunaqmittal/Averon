@@ -101,7 +101,7 @@ async def test_tier_0_persists_one_po_and_a_complete_record(run, clean_db):
     assert tools["create_purchase_order"]["result_json"]["data"]["po_number"] == po["po_number"]
 
     assert _events(clean_db, wf) == [
-        "WORKFLOW_SUBMITTED", "PO_CREATED",
+        "WORKFLOW_SUBMITTED", "BUDGET_RESERVED", "PO_CREATED",
         "TOOL_EXECUTED", "TOOL_EXECUTED", "TOOL_EXECUTED", "TOOL_EXECUTED",
         "WORKFLOW_COMPLETED",
     ]

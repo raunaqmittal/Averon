@@ -9,8 +9,11 @@ Flow:
   intake_node → planner_node → retrieval_node → executor_node → verification_node → risk_node
   risk_node → post_approval_node                 (Tier 0: auto-approved)
             → approval_gate_node → interrupt()   (Tier 1/2: waits for a human)
+  risk_node → finalize_node                      (blacklisted vendor: blocked, no human asked)
   On resume: approved → post_approval_node → finalize_node
              rejected → finalize_node
+             edited   → apply_edit_node → executor_node → verification_node → risk_node
+                        (every check runs again; a higher tier pauses for approval again)
 
 RULE: post_approval_node is the ONLY node that runs mutating tools.
 """
@@ -56,6 +59,7 @@ _grounding_verifier = GroundingVerifier(_gateway, _settings)
 _store = HybridSearchStore()
 _crag = CRAGGrader(_gateway, _settings)
 _embedder: EmbeddingProvider | None = None   # created on first use (needs GEMINI_API_KEY)
+_TIER_RANK = {"TIER_0": 0, "TIER_1": 1, "TIER_2": 2}
 
 
 def _get_embedder() -> EmbeddingProvider:
@@ -172,8 +176,13 @@ async def executor_node(state: WorkflowState) -> dict:
     extracted = state.get("extracted_request") or {}
     tool_results: dict = dict(state.get("tool_results") or {})
 
-    # Mutating tools are skipped here no matter how the plan labels them (Rule 6)
-    remaining = [s for s in plan.steps if not is_mutating(s.tool_name)]
+    # Mutating tools are skipped here no matter how the plan labels them (Rule 6).
+    # Steps that already have a result are not run again (after a reviewer edit,
+    # apply_edit_node removes the results that must be recomputed).
+    remaining = [
+        s for s in plan.steps
+        if not is_mutating(s.tool_name) and s.step_id not in tool_results
+    ]
 
     while remaining:
         ready = [s for s in remaining if all(dep in tool_results for dep in s.depends_on)]
@@ -303,10 +312,32 @@ async def risk_node(state: WorkflowState) -> dict:
     if blocks and tier == RiskTier.TIER_0:
         tier = RiskTier.TIER_1
 
-    return {
+    update: dict = {
         "risk_tier": tier.value,
         "risk_reasons": reasons + blocks,
+        # A blacklisted vendor can never be approved by anyone — stop here.
+        "blocked_reason": (
+            "Vendor is blacklisted — purchase orders are not allowed"
+            if vendor_status == "BLACKLISTED" else None
+        ),
     }
+
+    # A reviewer edit is being re-checked in this pass: record the outcome, and if the
+    # edit pushed the request into a HIGHER tier than the one that was approved, drop
+    # the approval so the workflow pauses for the right reviewer again.
+    edit = state.get("last_edit")
+    if edit and "new_tier" not in edit:
+        escalated = _TIER_RANK[tier.value] > _TIER_RANK[edit["approved_tier"]]
+        update["last_edit"] = {
+            **edit,
+            "new_total_usd": total_text,
+            "new_tier": tier.value,
+            "reapproval_required": escalated,
+        }
+        if escalated:
+            update["approval_decision"] = None
+
+    return update
 
 
 # ---------------------------------------------------------------------------
@@ -334,6 +365,42 @@ async def approval_gate_node(state: WorkflowState) -> dict:
         "approval_decision": answer["decision"],
         "reviewer_note": answer.get("reviewer_note"),
         "edited_args": answer.get("edited_args"),
+        "last_edit": None,   # set again by apply_edit_node if this decision is an edit
+    }
+
+
+# ---------------------------------------------------------------------------
+# 7b. apply_edit_node — reviewer changed the quantity (NO side effects)
+# ---------------------------------------------------------------------------
+
+async def apply_edit_node(state: WorkflowState) -> dict:
+    """
+    Apply the reviewer's quantity edit, then send the workflow back through
+    executor → verification → risk so nothing about the edited request is assumed.
+
+    Only the quantity changes. The FX rate result is kept (same rate as the reviewer
+    saw); vendor, budget and total results are dropped so executor_node re-runs them.
+    The new total is computed by the compute_total tool — never taken from the reviewer.
+    """
+    plan = state.get("execution_plan") or {}
+    extracted = state.get("extracted_request") or {}
+    results = state.get("tool_results") or {}
+    new_quantity = (state.get("edited_args") or {})["quantity"]
+
+    keep = {s["step_id"] for s in plan.get("steps", []) if s["tool_name"] == "get_fx_rate"}
+
+    return {
+        "extracted_request": {**extracted, "quantity": new_quantity},
+        "tool_results": {step_id: r for step_id, r in results.items() if step_id in keep},
+        # Remember the very first values, across repeated edits
+        "original_quantity": state.get("original_quantity") or extracted.get("quantity"),
+        "original_total_usd": state.get("original_total_usd") or state.get("total_usd"),
+        "last_edit": {
+            "from_quantity": extracted.get("quantity"),
+            "to_quantity": new_quantity,
+            "old_total_usd": state.get("total_usd"),
+            "approved_tier": state.get("risk_tier"),
+        },
     }
 
 
@@ -363,8 +430,8 @@ async def post_approval_node(state: WorkflowState) -> dict:
     done = _done_tools(state)
 
     # PO arguments come from verified tool results (bind_args), not from the LLM plan.
-    # NOTE: reviewer edits (edited_args) are not applied yet — a quantity edit must
-    # recompute the total and re-check budget, which is done in roadmap Step 6.
+    # A reviewer's quantity edit has already been applied and re-checked by
+    # apply_edit_node → executor → verification → risk before we get here.
     for step in plan.steps:
         if is_mutating(step.tool_name):
             tool_results[step.step_id] = await _run_step(
@@ -446,7 +513,9 @@ async def finalize_node(state: WorkflowState) -> dict:
     # Terminal status
     approval_decision = state.get("approval_decision")
     risk_tier = state.get("risk_tier")
-    if approval_decision == "REJECTED":
+    blocked = state.get("blocked_reason")
+    edited = state.get("original_quantity") is not None
+    if approval_decision == "REJECTED" or blocked:
         status = WorkflowStatus.REJECTED
     elif po_number:
         status = WorkflowStatus.COMPLETED
@@ -454,6 +523,7 @@ async def finalize_node(state: WorkflowState) -> dict:
         status = WorkflowStatus.FAILED   # approved, but no purchase order was created
 
     total_usd = state.get("total_usd")
+    original_total = state.get("original_total_usd")
 
     packet = ProcurementDecisionPacket(
         workflow_id=uuid.UUID(state["workflow_id"]),
@@ -468,15 +538,18 @@ async def finalize_node(state: WorkflowState) -> dict:
         cost_center=extracted.get("cost_center"),
         handles_pii=extracted.get("handles_pii", False),
         risk_tier=state.get("risk_tier"),
-        risk_reasons=state.get("risk_reasons") or [],
+        risk_reasons=(state.get("risk_reasons") or []) + ([blocked] if blocked else []),
         approval_mode=(
-            "AUTO_TIER_0" if risk_tier == "TIER_0"
-            else ("HUMAN_EDITED" if approval_decision == "EDITED"
-                  else "HUMAN_APPROVED" if approval_decision == "APPROVED"
-                  else "HUMAN_REJECTED" if approval_decision == "REJECTED"
-                  else None)
+            "POLICY_BLOCKED" if blocked
+            else "HUMAN_REJECTED" if approval_decision == "REJECTED"
+            else "HUMAN_EDITED" if edited
+            else "AUTO_TIER_0" if risk_tier == "TIER_0"
+            else "HUMAN_APPROVED" if approval_decision == "APPROVED"
+            else None
         ),
-        human_edited=approval_decision == "EDITED",
+        human_edited=edited,
+        original_quantity=state.get("original_quantity"),
+        original_total_usd=float(original_total) if original_total else None,
         reviewer_note=state.get("reviewer_note"),
         po_number=po_number,
         degraded_tools=degraded_tools,

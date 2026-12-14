@@ -47,12 +47,16 @@ class WorkflowState(TypedDict):
     # Risk (computed by risk_node, pure Python — never LLM)
     risk_tier: str | None      # "TIER_0" | "TIER_1" | "TIER_2"
     risk_reasons: list[str]
+    blocked_reason: str | None # set when policy forbids the purchase outright (blacklisted vendor)
 
     # HITL — set when interrupt() fires, populated on resume
     approval_id: str | None
     approval_decision: str | None   # "APPROVED" | "EDITED" | "REJECTED"
-    edited_args: dict | None        # Reviewer's modified args (EDITED only)
+    edited_args: dict | None        # Reviewer's modified args (EDITED only): {"quantity": n}
     reviewer_note: str | None
+    original_quantity: float | None # quantity before the first reviewer edit
+    original_total_usd: str | None  # total before the first reviewer edit
+    last_edit: dict | None          # the edit applied in this resume (for the audit trail)
 
     # Final output — ProcurementDecisionPacket serialized to dict
     final_packet: dict | None

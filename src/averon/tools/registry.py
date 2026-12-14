@@ -125,6 +125,8 @@ def bind_args(tool_name: str, extracted: dict, done: dict, workflow_id: str) -> 
     if tool_name == "create_purchase_order":
         if "lookup_vendor" not in done:
             raise ValueError("Vendor is not in the registry — cannot create a purchase order")
+        if done["lookup_vendor"].get("status") == "BLACKLISTED":
+            raise ValueError("Vendor is blacklisted — purchase orders are not allowed")
         if "compute_total" not in done:
             raise ValueError("Total was not computed — cannot create a purchase order")
         if not extracted.get("cost_center"):
@@ -134,7 +136,7 @@ def bind_args(tool_name: str, extracted: dict, done: dict, workflow_id: str) -> 
             "cost_center": extracted["cost_center"],
             "amount_usd": done["compute_total"]["grand_total_usd"],
             "idempotency_key": f"po-{workflow_id}",
-            "description": f"{extracted.get('quantity')} x {extracted.get('item_description')}",
+            "description": f"{extracted.get('quantity'):g} x {extracted.get('item_description')}",
         }
 
     raise ValueError(f"Unknown tool: {tool_name}")
