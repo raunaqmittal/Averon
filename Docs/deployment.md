@@ -25,15 +25,17 @@ Neon Serverless PostgreSQL    ← Postgres + pgvector + LangGraph checkpoints
 
 ---
 
-## Pre-Deployment Code Note (Checked 2026-12-14)
+## Pre-Deployment Code Note (Checked 2026-12-15)
 
-Before deploying to production or running live workflows end-to-end:
-- **Unit tests (`92/92`), `ruff`, and `frontend` production build (`dist/`) all pass.**
-- **Fixes still needed before live/CI green:**
-  1. Resolve 14 `mypy` errors (`src/averon/retrieval/store.py`, `embedder.py`, `planner/extractor.py`, `planner/dag_planner.py`, `orchestration/nodes.py`) — `.github/workflows/ci.yml` fails on `mypy` currently.
-  2. Fix runtime signature mismatches in `extractor.py`/`dag_planner.py` (vs `LLMGateway.complete()`) and `nodes.py` (vs `retrieval/` & `ToolRegistry.call()`).
-  3. Attach `verify_api_key` (`AuthToken`) dependency to routes in `workflows.py` and `approvals.py` if `API_KEY` enforcement is desired in production.
-  4. Add `CORS_ALLOWED_ORIGINS=` to `.env.example` if distributing full production env templates.
+**Hardening roadmap Steps 0–6 of 17 complete (2026-12-15).** **The application is not ready to deploy yet.**
+
+- **Verified locally:** 222 tests pass against a pgvector Postgres (LLM, embedding API and FX call faked); `ruff` clean; `mypy` 0 errors; the workflow runs end to end including approvals, edits, budget reservation and restart recovery.
+- **Blocking before any deployment:**
+  1. **No authentication.** Business routes accept anonymous submit, approve and reject (roadmap Step 7).
+  2. **Migration `002_persistence.sql` is not applied to Neon.** The app will fail on PO creation without it (it adds the PO number sequence).
+  3. **`scripts/migrate.py` prints the database password** in its "Target:" line. Do not run it where the console is logged or shared until Step 7 fixes the redaction.
+  4. No real LLM call has been made by the current code paths; model IDs in `LLM_TIER_*` and the embedding model have not been re-confirmed.
+  5. `Dockerfile` listens on a fixed port 8000 rather than Render's `$PORT`; `.env.example` lacks `CORS_ALLOWED_ORIGINS` (Step 15).
 
 ---
 
@@ -76,7 +78,8 @@ curl https://averon-api.onrender.com/health
 # Check readiness (DB connected)
 curl https://averon-api.onrender.com/ready
 
-# Run database migrations (one-time, from local machine)
+# Run database migrations from a local machine. Applies 001 AND 002; both are safe to re-run.
+# Re-run after every release that adds a migration file.
 uv run python scripts/migrate.py
 
 # Seed demo ERP data (one-time)
@@ -120,7 +123,8 @@ uv run python scripts/ingest.py
 ## Step 3 — Local Development with Docker Compose
 
 ```bash
-# Start PostgreSQL + pgvector locally (port 5432)
+# Start PostgreSQL + pgvector locally (port 5432).
+# If a local Postgres already uses 5432, set AVERON_DB_PORT=5433 first (the test suite expects 5433).
 docker compose up db -d
 
 # Run migrations against local DB
@@ -138,6 +142,13 @@ npm install
 npm run dev    # → http://localhost:5173
 ```
 
+Run the test suite (creates and uses a separate `averon_test` database; never touches Neon):
+
+```bash
+AVERON_DB_PORT=5433 docker compose up db -d      # PowerShell: $env:AVERON_DB_PORT = "5433"; docker compose up db -d
+uv run pytest tests/ -v
+```
+
 Or run backend + DB through Docker:
 
 ```bash
@@ -152,7 +163,9 @@ docker compose up --build
 
 ## Production Checklist
 
-- [ ] Fix 14 `mypy` errors and runtime signature mismatches in `planner/` & `orchestration/`
+- [x] `mypy` clean and runtime wiring fixed (hardening Steps 1–3)
+- [ ] Authentication wired on all business routes (Step 7)
+- [ ] Migration `002_persistence.sql` applied to Neon
 - [ ] `APP_ENV=production` set on Render
 - [ ] All secrets set via Render dashboard (not committed to git)
 - [ ] `CORS_ALLOWED_ORIGINS` matches exact Cloudflare Pages URL
@@ -164,7 +177,7 @@ docker compose up --build
 - [ ] Health check passes: `curl https://averon-api.onrender.com/health`
 - [ ] Readiness check passes: `curl https://averon-api.onrender.com/ready`
 - [ ] Frontend `VITE_API_URL` points to Render backend URL
-- [ ] Local checks verified: lint ✅ · unit tests (92/92) ✅ · frontend build ✅ · mypy (❌ 14 errors pending)
+- [ ] Local checks verified: lint ✅ · mypy ✅ · 222 tests against local Postgres ✅ · frontend build ✅ · live LLM run ❌ not done yet
 
 ---
 

@@ -13,8 +13,8 @@
 | Subsystem | Technology | Architectural Role & Implementation Status |
 |---|---|---|
 | **Runtime & Language** | Python 3.13.6 · uv | Core application runtime using src layout (`src/averon/`). |
-| **API Backend** | FastAPI + Uvicorn | Single async worker for Render Free. `health`, `workflows`, and `approvals` routes implemented (`documents` route is placeholder). |
-| **Agent Orchestration** | **LangGraph 1.x** | **In-process stateful agent execution.** Orchestrates the DAG workflow, conditional routing, recursion limits, and HITL pauses via `interrupt_before=["post_approval_node"]`. (`nodes.py` runtime wiring fixes pending — see `Docs/progress.md`). |
+| **API Backend** | FastAPI + Uvicorn | Single async worker for Render Free. `health`, `workflows`, and `approvals` routes implemented (`documents` route is placeholder). Status and results are served from `workflow_runs`. |
+| **Agent Orchestration** | **LangGraph 1.x** | **In-process stateful agent execution.** Orchestrates the DAG workflow, conditional routing, recursion limits, and HITL pauses via dynamic `interrupt()` in the side-effect-free `approval_gate_node`, with a Postgres checkpointer. Runs end to end against a local Postgres. |
 | **Observability & Evaluation** | **LangSmith** | **External tracing and evaluation.** `@traceable` span wrapper wired in `LLMGateway.complete()`; `evals/` hosts ProcureBench-35 and ablations (alignment fixes needed). |
 | **LLM Gateway** | **LiteLLM SDK** | **Unified provider-agnostic routing gateway.** Handles model aliases (`settings.llm_tier_*`), exponential backoff retries, fallback (`tier_reasoning` → `tier_fast`), and structured JSON outputs. |
 | **Database & Vector Search** | **Neon Serverless Postgres** | **Unified operational and retrieval persistence.** Relational schema (11 tables), enterprise mock ERP data, and `pgvector` embeddings (`halfvec(768)`) paired with `tsvector` full-text search. |
@@ -68,8 +68,12 @@ To maintain clean modular boundaries:
   - **Tier 0 (Auto-Approve):** Spend ≤ $500 USD, preferred/approved vendor, no PII, within budget, no policy conflicts.
   - **Tier 1 (Manager Approval):** Spend > $500 and ≤ $5,000 USD, preferred/approved vendor, no PII, within budget, no conflicts.
   - **Tier 2 (Finance Sign-Off):** Spend > $5,000 USD, unapproved/blacklisted vendor, PII/data processing flag, insufficient budget, or policy contradictions.
-- **Durable Checkpointing:** For Tier 1 and Tier 2, halt execution *prior* to invoking any mutating tool using LangGraph `interrupt_before=["post_approval_node"]`.
-- **Reviewer Actions:** Support human approve, reject, or edit (e.g., modified quantity). *(Note: `ApprovalService` DB persistence class is still a stub; approval resume is currently routed directly via LangGraph in `api/routes/approvals.py`.)*
+- **Durable Checkpointing:** For Tier 1 and Tier 2, halt execution *prior* to invoking any mutating tool. The workflow pauses in `approval_gate_node`, which calls LangGraph's dynamic `interrupt()` and has no side effects. Tier 0 routes directly to `post_approval_node`.
+- **Reviewer Actions:** Support human approve, reject, or edit. Only the quantity may be edited; the total is recomputed server-side in `Decimal` with the recorded FX rate, and vendor, budget, verification and risk checks run again. An edit that raises the tier requires a new approval. Decisions are recorded under a row lock by `ApprovalService`, so simultaneous approvals cannot both succeed.
+- **Clarification:** A request missing a mandatory field ends as `AWAITING_CLARIFICATION` without running any tool; the requester submits a new, complete request.
+- **Hard Blocks:** A `BLACKLISTED` vendor never receives a purchase order, regardless of reviewer approval.
+- **Budget Reservation:** The purchase order insert, the budget reservation and their audit rows commit in one transaction; concurrent purchases cannot exceed the available budget.
+- **Audit Trail:** `audit_logs` is append-only (enforced by a database trigger) and records submissions, tool executions, approval requests and decisions, edits, reservations and PO creation.
 
 ### 5.6 Two-Layer Hallucination Verification
 - **Layer 1 — Deterministic Verification:** Pure Python checks verifying math totals (`Decimal` ±$0.01 tolerance), budget sufficiency, and mandatory field completeness.
@@ -91,6 +95,6 @@ To maintain clean modular boundaries:
    - Frontend on Cloudflare Pages (unlimited bandwidth).
    - LLMs on Groq and Google AI Studio free tiers.
 2. **Memory Efficiency:** Peak backend RAM target under 350 MB to prevent OOM kills on Render Free (zero heavy in-memory ML models).
-3. **Resilience & State Recovery:** Interrupted workflows persist across container restarts using PostgreSQL checkpoints (`setup_checkpointer()`).
-4. **Security & Containment:** Never inject credentials or secrets into LLM prompts. `verify_api_key()` Bearer dependency is implemented in `api/middleware.py` (awaiting wiring onto business routes).
-5. **Evaluation Target:** ProcureBench-35 benchmark suite (`evals/procurebench/cases.json`) and 2 ablation experiments (`evals/ablations.py`). *(Scripts are implemented; alignment fixes needed before live benchmark runs.)*
+3. **Resilience & State Recovery:** Interrupted workflows persist across container restarts using PostgreSQL checkpoints. At startup `recover_runs()` finishes or fails any run a crash left as `RUNNING`.
+4. **Security & Containment:** Never inject credentials or secrets into LLM prompts. Tool arguments (vendor IDs, amounts, FX rates, idempotency keys) are built in code, never taken from the LLM. `verify_api_key()` Bearer dependency is implemented in `api/middleware.py` but **not yet wired onto business routes**.
+5. **Evaluation Target:** ProcureBench-35 benchmark suite (`evals/procurebench/cases.json`) and 2 ablation experiments (`evals/ablations.py`). *(Scripts exist but are not yet runnable; alignment is roadmap Step 11.)*

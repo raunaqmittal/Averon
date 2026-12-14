@@ -17,8 +17,8 @@
 | Layer | Technology | Notes & Current Status |
 |---|---|---|
 | Language | Python 3.13.6 | `uv 0.11.6` as package manager |
-| Backend | FastAPI + Uvicorn | `health`, `workflows`, `approvals` active (`documents` route is placeholder) |
-| Agent orchestration | LangGraph 1.x | Single stateful workflow agent (`nodes.py` + `graph.py`, `interrupt_before=["post_approval_node"]`) |
+| Backend | FastAPI + Uvicorn | `health`, `workflows`, `approvals` active (`documents` route is placeholder); status/results read from `workflow_runs` |
+| Agent orchestration | LangGraph 1.x | Single stateful workflow agent (`nodes.py` + `graph.py` + `runner.py`); HITL pause via `interrupt()` in `approval_gate_node`; Postgres checkpointer |
 | Tracing & Observability | LangSmith | Conditional `@traceable` wired on `LLMGateway.complete()` (`LANGSMITH_TRACING=true` + `LANGSMITH_API_KEY`) |
 | LLM routing | LiteLLM SDK | Unified gateway: Groq (primary + fast fallback) · Gemini (verifier) |
 | Database | Neon Serverless Postgres | Relational state, `AsyncPostgresSaver` setup hook, `pgvector` + `tsvector` ($0 free tier) |
@@ -33,7 +33,7 @@
 ## Architectural Separation: LangGraph vs. LangSmith
 
 It is vital to keep **LangGraph** and **LangSmith** conceptually and functionally distinct:
-- **LangGraph (Execution / Orchestration):** The in-process state machine orchestrating the agent. It manages `WorkflowState`, step transitions, DAG tool dispatch, deterministic verification gates, and durable human-in-the-loop pauses via `interrupt_before=["post_approval_node"]`.
+- **LangGraph (Execution / Orchestration):** The in-process state machine orchestrating the agent. It manages `WorkflowState`, step transitions, DAG tool dispatch, deterministic verification gates, and durable human-in-the-loop pauses via dynamic `interrupt()` in the side-effect-free `approval_gate_node`.
 - **LangSmith (Observability):** The external platform used for tracing LLM calls (`@traceable` on `LLMGateway.complete()`), debugging prompt outputs, and token/latency auditing when `LANGSMITH_TRACING=true`.
 
 ---
@@ -63,9 +63,9 @@ Incedo Project/
 │   ├── config.py            ← All env vars via Pydantic Settings — single source of truth
 │   ├── logging_config.py    ← Structured JSON logging
 │   ├── api/                 ← FastAPI only — ONLY module that imports fastapi
-│   │   ├── main.py          ← App factory, lifespan (DB pool + setup_checkpointer), CORS, error handler
-│   │   ├── middleware.py    ← Bearer auth dependency (verify_api_key)
-│   │   ├── dependencies.py  ← DBConn, AppSettings, AuthToken type aliases
+│   │   ├── main.py          ← App factory, lifespan (DB pool, checkpointed graph on app.state.graph, startup recovery), CORS, error handler
+│   │   ├── middleware.py    ← Bearer auth dependency (verify_api_key) — defined, not yet wired to routes
+│   │   ├── dependencies.py  ← DBConn, AppSettings, AuthToken, Graph type aliases
 │   │   └── routes/          ← health.py, workflows.py, approvals.py (implemented); documents.py (placeholder)
 │   ├── schemas/             ← Pydantic v2 models
 │   │   ├── errors.py        ← APIError + ErrorCode constants
@@ -79,7 +79,9 @@ Incedo Project/
 │   │   └── prompts/         ← intake.py, planner.py, verifier.py
 │   ├── db/                  ← psycopg3 pool + SQL migrations (no SQLAlchemy)
 │   │   ├── pool.py          ← AsyncConnectionPool, get_connection()
-│   │   └── migrations/      ← 001_initial_schema.sql (11 tables)
+│   │   ├── workflow_store.py ← Durable run records: create_run, sync_run, mark_failed (raw SQL)
+│   │   ├── audit.py         ← write_audit() — append-only audit rows, same transaction as the change
+│   │   └── migrations/      ← 001_initial_schema.sql (11 tables), 002_persistence.sql (PO sequence, audit trigger)
 │   ├── retrieval/           ← RAG pipeline
 │   │   ├── parser.py        ← PDF/MD/DOCX/CSV → text
 │   │   ├── chunker.py       ← Section-aware chunks (400 tokens, 50 overlap)
@@ -87,29 +89,31 @@ Incedo Project/
 │   │   ├── store.py         ← pgvector HNSW + tsvector GIN, SQL RRF
 │   │   └── crag.py          ← CRAG grader + temporal conflict detection
 │   ├── tools/               ← External tool integrations
-│   │   ├── registry.py      ← ToolRegistry + ToolRiskTier enum (5 tools)
-│   │   ├── erp_db.py        ← lookup_vendor, check_budget, create_purchase_order (MUTATING)
+│   │   ├── registry.py      ← ToolRegistry (5 tools) + bind_args() (tool arguments built in code) + is_mutating()
+│   │   ├── erp_db.py        ← lookup_vendor, check_budget, create_purchase_order (MUTATING: PO + budget reservation + audit in one transaction)
 │   │   ├── fx_api.py        ← FX rate API client + seeded fallback
 │   │   ├── math_engine.py   ← All arithmetic in Python Decimal
 │   │   └── notifier.py      ← Webhook notifications (placeholder stub)
 │   ├── planner/             ← LLM-driven planning
 │   │   ├── extractor.py     ← IntentExtractor (uses tier_fast)
-│   │   └── dag_planner.py   ← DAGPlanner (uses tier_reasoning)
+│   │   └── dag_planner.py   ← DAGPlanner (uses tier_reasoning) + check_complete() + default_plan() fallback
 │   ├── verification/        ← Hallucination checks
 │   │   ├── deterministic.py ← Math + budget + schema checks (no LLM)
 │   │   ├── grounding.py     ← Cross-family claim grounding (Gemini verifies Groq)
 │   │   └── reliability_score.py ← ERS calculator
 │   ├── approval/            ← Risk + HITL
 │   │   ├── risk_engine.py   ← Pure Python risk tier (NEVER LLM)
-│   │   └── approval_service.py ← Placeholder stub (approvals.py handles graph resume directly)
+│   │   └── approval_service.py ← ApprovalService: open request, row-locked decide(), stored decision
 │   └── orchestration/       ← LangGraph only — ONLY module that imports langgraph
 │       ├── state.py         ← WorkflowState TypedDict
-│       ├── nodes.py         ← 8 LangGraph node functions
-│       └── graph.py         ← StateGraph assembly + compile + setup_checkpointer()
+│       ├── nodes.py         ← 10 node functions (incl. approval_gate_node, apply_edit_node)
+│       ├── graph.py         ← StateGraph assembly, routing, setup_checkpointer(), resume_with_decision()
+│       └── runner.py        ← run_workflow(), apply_decision(), recover_runs() — keeps DB records in step with the graph
 ├── tests/
-│   ├── unit/                ← 9 test files: 92 tests total (79 marked -m unit, 13 unmarked)
-│   ├── integration/         ← Empty placeholder (__init__.py only)
-│   ├── workflow/            ← Empty placeholder (__init__.py only)
+│   ├── conftest.py          ← Real-Postgres fixtures (averon_test DB), FakeGateway, policy ingestion
+│   ├── unit/                ← 115 tests, no external services
+│   ├── integration/         ← 28 tests: schema, startup/lifespan, purchase orders + budget against real Postgres
+│   ├── workflow/            ← 79 tests: the real graph end to end (execution, approval flow, persistence, budget + edits)
 │   └── fault_injection/     ← Empty placeholder (__init__.py only)
 ├── scripts/
 │   ├── migrate.py           ← Run SQL migrations against Neon DB
@@ -122,8 +126,8 @@ Incedo Project/
 ├── evals/
 │   ├── procurebench/        ← cases.json (35 benchmark cases: PB-01 through PB-35)
 │   ├── reports/             ← Eval output JSON dir (.gitkeep; no reports generated yet)
-│   ├── run_eval.py          ← Evaluation runner (needs alignment fixes with live API/cases.json)
-│   └── ablations.py         ← 2 ablation experiments (needs import/attribute fixes)
+│   ├── run_eval.py          ← Evaluation runner (not yet runnable — roadmap Step 11)
+│   └── ablations.py         ← 2 ablation experiments (not yet runnable — roadmap Step 11)
 ├── frontend/                ← React 18 + TypeScript + Vite SPA (wrangler.toml, dist/ built)
 ├── .github/workflows/ci.yml ← GitHub Actions CI (ruff, mypy, pytest -m unit, frontend build)
 ├── Docs/
@@ -270,10 +274,12 @@ ERS = 0.25·S_ret + 0.25·S_tool + 0.20·S_det + 0.20·S_ground + 0.10·S_schema
 | 1 | Knowledge documents & RAG retrieval pipeline | ✅ **COMPLETE** |
 | 2 | LLM gateway & provider fallback chain (LiteLLM) | ✅ **COMPLETE** |
 | 3 | Tool registry & external integrations (`notifier.py` still stub) | ✅ **COMPLETE** |
-| 4 | Planner & intent extractor (`gateway.complete()` signature fix pending) | ⚠️ **NEEDS WIRING FIX** |
-| 5 | LangGraph orchestration (`nodes.py` retrieval/tool call fixes pending) | ⚠️ **NEEDS WIRING FIX** |
-| 6 | Verification, risk engine & security (`ApprovalService` still stub) | ✅ **COMPLETE** |
+| 4 | Planner & intent extractor | ✅ **COMPLETE** (gateway calls fixed in hardening Step 2) |
+| 5 | LangGraph orchestration | ✅ **COMPLETE** (rewired in hardening Steps 1, 3, 4) |
+| 6 | Verification, risk engine & security | ⚠️ **PARTIAL** — `ApprovalService` implemented; math check and grounding are still weak (hardening Steps 8–9); auth not wired (Step 7) |
 | 7 | React frontend & FastAPI routes (`documents.py` still placeholder) | ✅ **COMPLETE** |
-| 8 | LangSmith observability, ProcureBench-35, ablations & CI (`mypy` failing; eval scripts need alignment) | ⚠️ **NEEDS FIXES** |
+| 8 | LangSmith observability, ProcureBench-35, ablations & CI | ⚠️ **NEEDS FIXES** — `mypy` now clean; eval scripts and CI still pending (hardening Steps 11–12) |
 | 9 | Docker, deployment configs & cold-start hardening | ✅ **COMPLETE** |
 | 10 | Demo CLI, walkthrough docs & cleanup | ✅ **COMPLETE** |
+
+> **Hardening roadmap Steps 0–6 of 17 complete (2026-12-15).** The phase table above describes the original scaffold. The current, verified state and the list of open issues are in [`progress.md`](progress.md).

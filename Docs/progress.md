@@ -1,8 +1,99 @@
 # Averon — Implementation Progress
 
-> Last updated: 2026-12-14
+> Last updated: 2026-12-15
 
 ---
+
+## Current State — Hardening Roadmap (Steps 0–6 of 17 complete)
+
+The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap is fixing this, one step at a time, with tests against a real Postgres.
+
+### Verified now (2026-12-15)
+
+```
+uv run pytest tests/ -q                           ✅  222 passed  (115 unit · 28 integration · 79 workflow)
+uv run ruff check src/ tests/ evals/ scripts/     ✅  All checks passed
+uv run mypy src/averon/ --ignore-missing-imports  ✅  Success: no issues found in 56 source files
+```
+
+Integration and workflow tests run the real graph, checkpointer, tools and SQL against a local `pgvector/pgvector:pg16` database (`averon_test`, port 5433). Only three external services are faked: the LLM (`FakeGateway`), the embedding API (`FakeEmbeddingProvider`) and the FX HTTP call (pinned rate).
+
+**Not verified:** any real LLM call, anything on Neon, the deployed stack, the frontend against the new API.
+
+### Completed steps
+
+| Step | Delivered | Key evidence |
+|---|---|---|
+| 0 | Real-Postgres test fixtures (`tests/conftest.py`), `FakeGateway`, configurable DB port | Fixtures refuse any DB that is not local and named `averon_test` |
+| 1 | App starts; `AsyncPostgresSaver` built on a pool and attached; graph on `app.state.graph` | State written by one app instance is read by a freshly started one |
+| 2 | Extractor and planner call `LLMGateway.complete(model, messages, response_model)` correctly and return tokens; gateway adds the JSON schema, re-asks once on bad output, has a 30 s timeout and `temperature=0`, wraps provider errors | Planner tests use a real gateway with only the network call faked |
+| 3 | Retrieval, executor and risk nodes rewired; `bind_args()` builds every tool argument in code; one `Decimal` total with FX; `check_complete()` + `default_plan()` fallback; mutating tools identified from the catalog, not the LLM's label | A plan stuffed with attacker-style args is ignored; €9,000 at 1.085 → `9765.00` |
+| 4 | `approval_gate_node` (dynamic `interrupt()`, no side effects); Tier 0 → `post_approval_node`; missing mandatory fields → `AWAITING_CLARIFICATION`; `resume_with_decision()` | Node sequences read back from checkpoints; paused workflow survives restart |
+| 5 | `workflow_runs` written before the graph starts; `sync_run()` records status, tools, approval request and audit rows in one transaction; `ApprovalService.decide()` under `SELECT … FOR UPDATE`; atomic `INSERT … ON CONFLICT` PO with a sequence; append-only `audit_logs` trigger; `recover_runs()` at startup | Five simultaneous approvals → one PO; ten concurrent PO inserts with one key → one row |
+| 6 | Budget reserved inside the PO transaction; reviewer quantity edit re-runs vendor, budget, total, verification and risk; an edit that raises the tier pauses for a new approval; `BLACKLISTED` vendors blocked at risk node, binding and PO transaction | Ten $1,000 POs against $6,000 → six POs, available $0; 20 → 15 seats at €450 → `7323.75` |
+
+### Behaviour changes worth knowing
+
+- **Tier 0 now creates a PO.** It used to finish as `COMPLETED` with no PO.
+- **A run is `COMPLETED` only if a PO number exists.** Approved runs whose PO fails end `FAILED` with the reason in `workflow_runs.error`.
+- **Unknown workflow IDs return 404** (they used to report `RUNNING`); malformed IDs return 422.
+- **Missing currency is not assumed to be USD.** No total → Tier 2 / human review.
+- **Retrieval failure does not stop the workflow** but blocks Tier 0; empty retrieval scores `s_ret = 0`.
+- **Budget is reserved at PO time, not while waiting for approval.** An approved request can therefore fail at the last step if another purchase took the money first.
+- **Reviewer edits reuse the FX rate recorded for the workflow** rather than fetching a new one.
+- **`audit_logs` rows can never be updated or deleted**, so a workflow with audit rows cannot be deleted either.
+
+### Open issues (verified 2026-12-15)
+
+| Severity | Issue | Roadmap step |
+|---|---|---|
+| 🔴 | No authentication on business routes: anyone can submit, approve or reject. Reviewer identity is not recorded (`reviewer_id`, audit `actor_id` empty). The same person can give both approvals after an escalated edit. | 7 |
+| 🔴 | `scripts/migrate.py` and `scripts/seed_db.py` print `user:password@` of the database URL. | 7 |
+| 🔴 | Migration `002_persistence.sql` is not applied to Neon. | 16 (before deploy) |
+| 🟠 | `DeterministicVerifier.verify_arithmetic` compares a value with itself — `math_ok` can never be False. | 8 |
+| 🟠 | `GroundingVerifier` checks a hardcoded summary, not LLM output; it returns 1.0 on error and on empty context. There is no synthesis step. | 8 |
+| 🟠 | Policy-conflict detection cannot fire (search returns `ACTIVE` documents only) and its rule would misfire if it could. | 9 |
+| 🟠 | Lexical search ANDs every query word (rarely matches); HNSW index is commented out; CRAG makes one LLM call per chunk; query embeddings use the document task type. | 9 |
+| 🟠 | Rate limits, token budget and the prompt-injection guard are configured but unused. | 10 |
+| 🟠 | Seed data lacks vendors that the policy CSV and ProcureBench reference (Zoom, Slack, Adobe, Google); `budget_guide.md` is not in the ingest registry. | 10 |
+| 🟠 | `evals/run_eval.py` and `evals/ablations.py` are not runnable; `evals/reports/` is empty. | 11 |
+| 🟠 | CI has no Postgres service, runs only `-m unit`, and does not lint `evals/` or `scripts/`. | 12 |
+| 🟠 | `GET /approvals/pending` returns an empty list; `documents.py` has no routes; `tools/notifier.py` is a stub. | 13 |
+| 🟠 | Frontend sends no auth header and does not handle `AWAITING_CLARIFICATION` (the status page would poll forever). | 14 |
+| 🟡 | Budget reservations are never released or converted to spend (no PO cancel/fulfil flow); pending approvals never expire although `expires_at` is stored. | not scheduled |
+| 🟡 | A late budget failure ends as plain `FAILED`; the reason is stored but not returned by the API. | 7 / 13 |
+| 🟡 | `recover_runs()` assumes a single app instance (correct for Render's one worker). | not scheduled |
+| 🟡 | `Dockerfile` hardcodes port 8000; `.env.example` has stale `LANGFUSE_*` vars and no `CORS_ALLOWED_ORIGINS`; dev CORS combines `*` with credentials; embedding model name is hardcoded; `text-embedding-004` / `gemini-2.0-flash-lite` availability not re-confirmed. | 15 |
+| 🟡 | The raw request text is stored in `audit_logs` — acceptable for synthetic data only. | — |
+
+### Remaining steps
+
+| Step | Work |
+|---|---|
+| 7 | Auth with roles on every business route; clean error bodies; password redaction in scripts |
+| 8 | Real deterministic check; synthesis + real grounding; fail-closed verifier |
+| 9 | Retrieval quality: OR tsquery, HNSW, corrected conflict rule, batched CRAG, citations in the packet |
+| 10 | Seed/ingest alignment; rate limit; prompt guard |
+| 11 | ProcureBench runner and both ablations made runnable and measured |
+| 12 | CI with a Postgres service and all suites |
+| 13 | Read endpoints for the UI (list, detail with trace, pending, analytics, documents) |
+| 14 | Frontend rebuild |
+| 15 | Dockerfile / render / env fixes; load and memory test |
+| 16 | Deploy, smoke test, live ProcureBench |
+| 17 | Final documentation pass |
+
+### How to run the tests
+
+```bash
+# Local pgvector Postgres on port 5433 (5432 is often taken by a native Postgres)
+AVERON_DB_PORT=5433 docker compose up db -d     # PowerShell: $env:AVERON_DB_PORT = "5433"; docker compose up db -d
+uv run pytest tests/ -v                          # all suites
+uv run pytest tests/unit/ -v                     # unit only — no database needed
+```
+
+---
+
+> The sections below are the original build log. Where they describe a mismatch or stub, check the roadmap tables above for the current state.
 
 ## Phase 0 — Environment & Repository Setup ✅ COMPLETE
 
@@ -170,14 +261,14 @@ uv run ruff check src/ tests/         ✅  All checks passed
 - [x] `extract(request: WorkflowRequest) → ExtractedRequest`
 - [x] Prepends `[Department: X]` to user message when `request.department` is set
 - [x] Post-extraction mandatory-field enforcement: checks `vendor_name`, `quantity`, `unit_price`, `cost_center`; appends missing ones to `missing_fields` and generates `clarification_questions` without duplicating what the LLM already flagged
-- [ ] **Known mismatch:** Calls `self._gw.complete(model=..., system_prompt=..., user_message=..., response_model=...)` and assigns directly to `ExtractedRequest`, whereas `LLMGateway.complete()` takes `(model, messages, response_model)` and returns `(result, prompt_tokens, completion_tokens)`.
+- [x] ~~Known mismatch with `LLMGateway.complete()`~~ — **fixed in hardening Step 2**; `extract()` now returns `(ExtractedRequest, tokens)`.
 
 **`src/averon/planner/dag_planner.py`** — `DAGPlanner` class:
 - [x] `plan(request: ExtractedRequest) → ExecutionPlan`
 - [x] Injects full tool catalog into user message (`TOOL CATALOG:` block + `PURCHASE REQUEST:` JSON)
 - [x] Resets all step statuses to `PENDING` after LLM response
 - [x] `_validate()` enforces: max 8 steps, allowlisted tools, valid `depends_on` refs, READ_ONLY before MUTATING (`PlannerError`)
-- [ ] **Known mismatch:** Calls `self._gw.complete(model=..., system_prompt=..., user_message=..., response_model=...)` and assigns directly to `ExecutionPlan` (same signature mismatch with `LLMGateway.complete()`).
+- [x] ~~Known mismatch with `LLMGateway.complete()`~~ — **fixed in hardening Step 2**; `plan()` now returns `(ExecutionPlan, tokens)`. Step 3 added `check_complete()` and `default_plan()`.
 
 **`tests/unit/test_planner.py`** — 12 unit tests (all pass with mocked `LLMGateway`):
 - *IntentExtractor (5 tests):* happy path, missing fields auto-populated, no double-add, department prepended, `tier_fast` used
@@ -194,13 +285,13 @@ uv run ruff check src/ tests/         ✅  All checks passed
 
 **`src/averon/orchestration/nodes.py`** — 8 node functions:
 - [x] `intake_node`, `planner_node`, `retrieval_node`, `executor_node`, `verification_node`, `risk_node`, `post_approval_node`, `finalize_node`
-- [ ] **Known mismatches:**
+- [x] ~~Known mismatches in `retrieval_node`, `executor_node` and `post_approval_node`~~ — **fixed in hardening Step 3**; Step 4 added `approval_gate_node`, Step 6 added `apply_edit_node`:
   - `retrieval_node` passes wrong args to `GeminiEmbeddingProvider(_settings)`, `HybridSearchStore(conn, embedder)`, `store.hybrid_search(query, top_k=5)`, and `CRAGGrader(_settings)`.
   - `executor_node` and `post_approval_node` call `_registry.call(step.tool_name, **step.args)` while `ToolRegistry.call()` expects `(tool_name, args: dict, workflow_id="")`.
 
 **`src/averon/orchestration/graph.py`** — StateGraph assembly:
-- [x] Conditional edge after `risk_node`: Tier 0 → `finalize_node`; Tier 1/2 → `interrupt_before=["post_approval_node"]`
-- [x] `setup_checkpointer()` — `AsyncPostgresSaver` helper
+- [x] Conditional edge after `risk_node` — **now** Tier 0 → `post_approval_node`; Tier 1/2 → `approval_gate_node` (dynamic `interrupt()`); blacklisted vendor → `finalize_node`
+- [x] `setup_checkpointer()` — rebuilt in hardening Step 1 (the original never attached the checkpointer and crashed at startup)
 
 **`src/averon/approval/risk_engine.py`** — `RiskEngine.classify()` implemented (Tier 0/1/2 pure Python rules)
 
@@ -228,7 +319,7 @@ uv run ruff check src/ tests/         ✅  All checks passed
 - [x] `risk_node` hard-blocks Tier 0 when `det_all_pass=False`
 - [x] `finalize_node` feeds `det_all_pass` & `supported_claim_ratio` into `calculate_ers()`
 
-**`src/averon/approval/approval_service.py`** — Stub (`pass`); approval/rejection currently handled in `api/routes/approvals.py`.
+**`src/averon/approval/approval_service.py`** — implemented in hardening Steps 5–6 (`open_request`, row-locked `decide`, `decided`).
 
 **`tests/unit/test_verification.py`** — 21 unit tests (all pass)
 
@@ -240,7 +331,7 @@ uv run ruff check src/ tests/         ✅  All checks passed
 
 **FastAPI routes:**
 - [x] `src/averon/api/routes/workflows.py` — `POST /api/v1/workflows`, `GET /api/v1/workflows/{workflow_id}/status`, `GET /api/v1/workflows/{workflow_id}`
-- [x] `src/averon/api/routes/approvals.py` — `POST /api/v1/approvals/{workflow_id}/approve`, `POST /api/v1/approvals/{workflow_id}/reject`, `GET /api/v1/approvals/pending` (placeholder returning `pending: []`)
+- [x] `src/averon/api/routes/approvals.py` — `POST /api/v1/approvals/{workflow_id}/approve` (optional `edited_args: {quantity}`), `POST /api/v1/approvals/{workflow_id}/reject`, `GET /api/v1/approvals/pending` (still a placeholder returning `pending: []`). Returns 409 when the workflow is not awaiting approval.
 - [ ] `src/averon/api/routes/documents.py` — Placeholder router only (0 endpoints implemented)
 
 **React frontend** (`frontend/`):
@@ -293,29 +384,15 @@ uv run ruff check src/ tests/         ✅  All checks passed
 
 ---
 
-## Live Verification Snapshot (2026-12-14)
+## Original Verification Snapshot (2026-12-14, before hardening)
 
 ```
-uv run ruff check src/ tests/ evals/ scripts/   ✅  All checks passed (exit 0)
-uv run pytest tests/unit/ -v                    ✅  92 passed in 5.49s
-uv run pytest tests/unit/ -v -m unit            ✅  79 passed, 13 deselected in 9.11s
-cd frontend && npm run build                    ✅  tsc && vite build in 463ms (0 errors)
-uv run python scripts/demo.py --scenario 1      ✅  Offline simulation ran cleanly
+uv run ruff check src/ tests/ evals/ scripts/   ✅  All checks passed
+uv run pytest tests/unit/ -v                    ✅  92 passed (every external seam mocked)
 uv run mypy src/averon/ --ignore-missing-imports ❌  14 errors across 5 files
 ```
 
----
-
-## Known Issues / Pending Fixes (Verified 2026-12-14)
-
-| Area | Verified Issue | File(s) |
-|---|---|---|
-| **Planner ↔ Gateway Mismatch** | `extractor.py:44` & `dag_planner.py:95` pass `system_prompt=` / `user_message=` kwargs and expect a single model object back, whereas `LLMGateway.complete(model, messages, response_model)` takes `messages` and returns `(result, prompt_tokens, completion_tokens)`. (`test_planner.py` mocks `gw.complete`, masking this at unit-test time.) | `src/averon/planner/extractor.py`, `src/averon/planner/dag_planner.py` |
-| **Orchestration Node Wiring** | `nodes.py:95-99` calls `GeminiEmbeddingProvider(_settings)` (expects `api_key: str`), `HybridSearchStore(conn, embedder)` (takes 0 args), `store.hybrid_search(query, top_k=5)` (missing `query_embedding`), and `CRAGGrader(_settings)` (takes 0 args). Lines `137` & `298` call `_registry.call(step.tool_name, **step.args)` instead of `(tool_name, args_dict, workflow_id)`. | `src/averon/orchestration/nodes.py` |
-| **Mypy Type Errors (CI Blocker)** | 14 errors across 5 files (`store.py:243` `sql_params` tuple type, `embedder.py:72` unguarded `Optional`, `extractor.py:44`, `dag_planner.py:95`, `nodes.py:95-99,146`). CI fails on `mypy` until resolved. | `src/averon/retrieval/`, `planner/`, `orchestration/` |
-| **Eval Scripts Alignment** | `run_eval.py` reads `case["request_text"]`, `case["expected"]`, calls `GET .../result` & sends `approver_id`/`notes`; `cases.json` uses `input` & `expected_*` keys and API uses `GET /api/v1/workflows/{id}` + `ApproveBody(edited_args, reviewer_note)`. `ablations.py:70` imports nonexistent `averon.rag.pipeline.RAGPipeline` and `line 159` accesses `.arithmetic_ok` instead of `.math_ok`. | `evals/run_eval.py`, `evals/ablations.py` |
-| **Stubs & Unwired Endpoints** | `documents.py` has 0 routes; `approval_service.py` & `notifier.py` are `pass` stubs; `approvals.py` `/pending` returns `[]`; `verify_api_key` middleware isn't wired onto business routes; `setup_checkpointer()` return graph in `main.py` isn't bound back to `orchestration.graph.graph`. | `api/`, `approval/`, `tools/` |
-| **Operational / Test Gaps** | 13 tests (`TestRiskEngine`, `TestRouting`) in `test_orchestration.py` lack `@pytest.mark.unit`; `tests/integration/`, `tests/workflow/`, `tests/fault_injection/` contain `__init__.py` only; `budget_guide.md` is not yet registered in `scripts/ingest.py` `DOCUMENT_REGISTRY`; `.env.example` retains old `LANGFUSE_*` vars and omits `CORS_ALLOWED_ORIGINS`. | `tests/`, `scripts/ingest.py`, `.env.example` |
+These numbers are kept for the record. The current snapshot and the open issue list are at the top of this file.
 
 ---
 
@@ -327,17 +404,17 @@ uv run mypy src/averon/ --ignore-missing-imports ❌  14 errors across 5 files
 
 ---
 
-## Test Count Summary (`tests/unit/`)
+## Test Count Summary (2026-12-15)
 
-| Test File | Tests | Marker Status |
-|---|---|---|
-| `test_config.py` | 4 | `@pytest.mark.unit` |
-| `test_ers.py` | 5 | `@pytest.mark.unit` |
-| `test_gateway.py` | 8 | `@pytest.mark.unit` |
-| `test_health.py` | 2 | `@pytest.mark.unit` |
-| `test_math_engine.py` | 9 | `@pytest.mark.unit` |
-| `test_orchestration.py` | 18 | 5 marked `@pytest.mark.unit`; 13 unmarked (`TestRiskEngine`, `TestRouting`) |
-| `test_planner.py` | 12 | `@pytest.mark.unit` |
-| `test_tools.py` | 13 | `@pytest.mark.unit` |
-| `test_verification.py` | 21 | `@pytest.mark.unit` |
-| **Total** | **92** | **79 run under `-m unit` · 92/92 pass without filter** |
+| Suite | Files | Tests | Needs |
+|---|---|---|---|
+| `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification` | 115 | nothing |
+| `tests/integration/` | `test_db_setup`, `test_startup`, `test_purchase_orders` | 28 | local Postgres |
+| `tests/workflow/` | `test_graph_execution`, `test_approval_flow`, `test_persistence`, `test_budget_and_edits` | 79 | local Postgres |
+| `tests/fault_injection/` | — | 0 | (planned) |
+| **Total** | | **222** | |
+
+Existing tests changed during hardening (none were loosened):
+- `test_planner.py` — all tests now build a real `LLMGateway` and fake only the network call.
+- `test_orchestration.py` — two node tests given realistic input; `test_tier_0_routes_to_finalize` → `test_tier_0_routes_to_po_node`; `test_edited_routes_to_post_approval` → `test_edited_routes_to_recheck`.
+- `test_tools.py` — two mock-cursor PO tests removed and replaced by real-database tests in `tests/integration/test_purchase_orders.py`.

@@ -23,8 +23,8 @@ Build an agentic AI workflow that:
 | Component | Technology | Role & Current Code Status |
 |---|---|---|
 | **Language & Environment** | Python 3.13.6 · uv | `src/averon/` layout, Pydantic v2 schemas |
-| **Backend API** | FastAPI + Uvicorn | `health`, `workflows`, `approvals` implemented; `documents` route placeholder; `verify_api_key` middleware defined |
-| **Agent Orchestration** | LangGraph 1.x | `StateGraph` DAG routing & `interrupt_before=["post_approval_node"]` (wiring fixes pending in `nodes.py`) |
+| **Backend API** | FastAPI + Uvicorn | `health`, `workflows`, `approvals` implemented; `documents` route placeholder; `verify_api_key` middleware defined but not yet wired |
+| **Agent Orchestration** | LangGraph 1.x | `StateGraph` DAG routing, Postgres checkpointing, HITL via dynamic `interrupt()` in the side-effect-free `approval_gate_node`; runs end to end against a local Postgres |
 | **Database & Vector Search** | Neon PostgreSQL | `pgvector` (`halfvec(768)`) + `tsvector` schema & Neon project configured; live seed/migrate scripts ready |
 | **LLM Gateway** | LiteLLM SDK | Implemented routing for Groq (reasoning/fast fallback) and Gemini (verifier) with backoff retries |
 | **Tracing & Observability** | LangSmith | Conditional `@traceable` wrapper wired in `src/averon/llm/gateway.py` |
@@ -41,7 +41,7 @@ Build an agentic AI workflow that:
 4. **Rule 3 — Deterministic Risk Tiers:** Risk classification (Tier 0 / Tier 1 / Tier 2) is calculated in pure Python by `RiskEngine` using verified DB data — never by an LLM.
 5. **Rule 4 — Python Decimal Math:** Core financial calculations and deterministic checks use Python `Decimal` (`math_engine.py`, `deterministic.py`).
 6. **Rule 5 — Cross-Family Verification:** Primary Groq reasoning is audited by an independent model family (Gemini). Never allow same-model self-checking.
-7. **Rule 6 — Mutating Tools After `interrupt()`:** Mutating database or API calls (`create_purchase_order`) only execute in `post_approval_node` after human review.
+7. **Rule 6 — Mutating Tools After `interrupt()`:** Mutating database or API calls (`create_purchase_order`) only execute in `post_approval_node`. Tier 1/2 pause first in `approval_gate_node`, which calls `interrupt()` and nothing else.
 8. **Rule 7 — Enforced Module Boundaries:** Only `orchestration/` imports LangGraph. Only `api/` imports FastAPI.
 9. **Rule 8 — Idempotency Guarantees:** Purchase order creation enforces a database `UNIQUE(idempotency_key)` constraint.
 10. **Rule 9 — Zero Secrets in LLM Prompts:** Credentials and API keys never enter LLM prompt contexts.

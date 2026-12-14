@@ -17,8 +17,8 @@
    - **Math is Never Left to LLMs:** All line totals, currency conversions, and budget comparisons run in pure Python `Decimal` (`math_engine.py`, `deterministic.py`).
    - **Risk Tiers are Pure Code:** Tier 0 (auto-approve), Tier 1 (manager approval), and Tier 2 (finance sign-off) are computed deterministically by `RiskEngine`, not by LLM prompting.
    - **Cross-Family Verification:** Primary Groq (`LLaMA 3.3-70B`) recommendations are audited by an independent model family (`Google Gemini 2.0 Flash Lite`) to prevent same-model self-preference bias.
-3. **Durable Human-in-the-Loop (HITL) Checkpointing:** Mutating tools (`create_purchase_order`) **never run** before human sign-off. Execution halts cleanly with `interrupt_before=["post_approval_node"]` and serializes state to PostgreSQL.
-4. **Zero Financial Exposure on Retries:** All mutations enforce `UNIQUE(idempotency_key)` in PostgreSQL.
+3. **Durable Human-in-the-Loop (HITL) Checkpointing:** Mutating tools (`create_purchase_order`) **never run** before human sign-off. Tier 1/2 execution halts in `approval_gate_node` via LangGraph's dynamic `interrupt()` and state is serialized to PostgreSQL; a restart does not lose a paused workflow.
+4. **Zero Financial Exposure on Retries:** The PO insert, the budget reservation and the audit rows commit in one transaction with `UNIQUE(idempotency_key)`; concurrent approvals cannot create two POs or overspend a budget.
 5. **Strict $0 Production Architecture:** Runs within free-tier ceilings on Render (512 MB RAM), Neon Postgres, and Cloudflare Pages.
 
 ---
@@ -41,7 +41,7 @@ uv run python scripts/demo.py --scenario 3   # Multi-Fault Automated Rejection
 ```
 
 ### Method B — Interactive Web UI (Browser Demo)
-Demonstrate the React SPA interface (requires live backend wiring fixes first for real workflow completion):
+Demonstrate the React SPA interface. The backend workflow now runs end to end, but note two current limits: business routes have no authentication yet, and the UI does not yet handle the `AWAITING_CLARIFICATION` status (frontend rebuild is roadmap Step 14). A local run also needs valid Groq/Gemini keys and ingested policies:
 
 1. **Start the FastAPI backend:**
    ```bash
@@ -61,7 +61,7 @@ Located in `evals/`:
 
 ```bash
 # Benchmark dataset: evals/procurebench/cases.json (35 curated cases, PB-01..PB-35)
-# Note: run_eval.py & ablations.py need schema/import alignment fixes before execution:
+# Note: run_eval.py & ablations.py are NOT runnable yet (hardening roadmap Step 11):
 uv run python evals/run_eval.py --api-url http://localhost:8000 --suite procurebench
 uv run python evals/ablations.py
 ```
@@ -140,7 +140,9 @@ uv run python evals/ablations.py
 | Execution Reliability Score (ERS) | `verification/reliability_score.py` (`calculate_ers`) |
 | Pure-Python Risk Engine | `approval/risk_engine.py` (`RiskEngine.classify`) |
 | LangGraph Workflow State & Nodes | `orchestration/state.py`, `orchestration/nodes.py`, `orchestration/graph.py` |
-| Durable Human-in-the-Loop Gate | `orchestration/graph.py` (`interrupt_before=["post_approval_node"]`) |
+| Durable Human-in-the-Loop Gate | `orchestration/nodes.py` (`approval_gate_node`, `apply_edit_node`), `orchestration/graph.py` (`resume_with_decision`), `approval/approval_service.py` |
+| Durable Records & Audit Trail | `db/workflow_store.py`, `db/audit.py`, `orchestration/runner.py`, `db/migrations/002_persistence.sql` |
+| Code-Bound Tool Arguments | `tools/registry.py` (`bind_args`, `is_mutating`) |
 | FastAPI REST Endpoints | `api/routes/workflows.py`, `api/routes/approvals.py`, `api/routes/health.py` |
 | Evaluation Benchmark & Ablations | `evals/procurebench/cases.json`, `evals/run_eval.py`, `evals/ablations.py` |
 | Production Containerization | `Dockerfile`, `.dockerignore`, `render.yaml`, `docker-compose.yml` |

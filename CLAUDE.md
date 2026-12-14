@@ -14,14 +14,14 @@ Averon is an agentic AI workflow service for **Procurement, Vendor Approval, and
 | Layer | Technology | Current Implementation Status |
 |---|---|---|
 | Language | Python 3.13.6 · uv 0.11.6 | Active (`src/averon/` src-layout) |
-| Backend | FastAPI + Uvicorn | Implemented (`health`, `workflows`, `approvals`; `documents` placeholder) |
-| Agent Orchestration | LangGraph 1.x | Implemented (`state.py`, `nodes.py`, `graph.py`; see Known Gaps for `nodes.py` wiring fixes needed) |
+| Backend | FastAPI + Uvicorn | Implemented (`health`, `workflows`, `approvals`; `documents` placeholder). Status/results read from `workflow_runs` |
+| Agent Orchestration | LangGraph 1.x | Working end to end (`state.py`, `nodes.py`, `graph.py`, `runner.py`); Postgres checkpointer attached via `app.state.graph` |
 | Tracing & Observability | LangSmith | Wired in `src/averon/llm/gateway.py` via conditional `@traceable` (`LANGSMITH_TRACING=true`) |
 | LLM Routing | LiteLLM SDK | Implemented in `LLMGateway` (Groq primary/fallback, Gemini verifier, retry/backoff) |
-| Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | Live Neon schema applied (`001_initial_schema.sql`) + seeded (`scripts/seed_db.py`) |
+| Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | `001_initial_schema.sql` applied to Neon + seeded. **`002_persistence.sql` is NOT yet applied to Neon** (local test DB only) |
 | RAG | `pgvector` HNSW + `tsvector` GIN, SQL RRF, CRAG grading | Implemented in `src/averon/retrieval/` (`parser`, `chunker`, `embedder`, `store`, `crag`) |
-| Auth | Bearer API key | `verify_api_key()` in `api/middleware.py` (defined; not yet wired into workflow/approval routes) |
-| Evaluation | ProcureBench-35 + ablations | `evals/procurebench/cases.json` (35 cases) written; `run_eval.py` & `ablations.py` need API/schema alignment |
+| Auth | Bearer API key | `verify_api_key()` in `api/middleware.py` (defined; **still not wired** into workflow/approval routes — roadmap Step 7) |
+| Evaluation | ProcureBench-35 + ablations | `evals/procurebench/cases.json` (35 cases) written; `run_eval.py` & `ablations.py` still need API/schema alignment (roadmap Step 11) |
 | Frontend | React 18 + TypeScript + Vite | Implemented (`frontend/`); plain CSS (no Tailwind), builds cleanly (`dist/`), Cloudflare Pages config ready |
 | Packaging | `uv` + `pyproject.toml` | Active (`src` layout) |
 
@@ -41,13 +41,13 @@ src/averon/           ← Main Python package (src layout)
   api/                ← FastAPI layer (ONLY module that imports fastapi)
   schemas/            ← Pydantic v2 data contracts
   llm/                ← LiteLLM gateway (LangSmith @traceable) + prompt templates
-  db/                 ← psycopg3 pool + SQL migrations (001_initial_schema.sql)
+  db/                 ← psycopg3 pool, SQL migrations (001, 002), workflow_store.py (durable run records), audit.py (append-only audit)
   retrieval/          ← RAG pipeline (parser, chunker, embedder, store, crag)
-  tools/              ← External tool registry (registry, erp_db, fx_api, math_engine, notifier [stub])
+  tools/              ← External tool registry (registry + bind_args, erp_db, fx_api, math_engine, notifier [stub])
   planner/            ← Intent extraction + DAG planning
   verification/       ← Deterministic checks + cross-family grounding + ERS
-  approval/           ← Risk engine + approval service [stub]
-  orchestration/      ← LangGraph (ONLY module that imports langgraph)
+  approval/           ← Risk engine + approval service (row-locked reviewer decisions)
+  orchestration/      ← LangGraph (ONLY module that imports langgraph): state, nodes, graph, runner (run / apply decision / startup recovery)
 ```
 
 ## Critical Design Rules — Never Violate These
@@ -96,21 +96,30 @@ Employee submits a natural-language purchase request. The agent:
 
 ## Implementation Status & Known Verification State
 
-All **Phases 0–10** scaffold and core features are complete in code, with **92/92 unit tests passing** and **`ruff` + Vite frontend build clean**. However, **CI type-checking (`mypy`) and live E2E execution still have known wiring/signature gaps** tracked below (see `Docs/progress.md` for line-level details):
+**Hardening roadmap Steps 0–6 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
 
-| Phase | Description | Status | Notes |
-|---|---|---|---|
-| 0 | Environment & repo setup | ✅ Done | Config, DB pool, schema migration, math engine, ERS |
-| 1 | Enterprise policies & RAG pipeline | ✅ Done | 6 docs in `data/policies/`; `parser`, `chunker`, `embedder`, `store`, `crag` |
-| 2 | LLM gateway & fallback chain | ✅ Done | `LLMGateway.complete()` with LiteLLM + backoff + fallback |
-| 3 | Tool registry & mock ERP integrations | ✅ Done | 5 tools (`lookup_vendor`, `check_budget`, `get_fx_rate`, `compute_total`, `create_purchase_order`); `notifier.py` stub |
-| 4 | Planner & intent extractor | ⚠️ Wiring fix needed | `extractor.py` & `dag_planner.py` call `gateway.complete(system_prompt=..., user_message=...)` instead of `(model, messages)` & 3-tuple return |
-| 5 | LangGraph orchestration | ⚠️ Wiring fix needed | `nodes.py` has constructor/arg mismatches calling `retrieval` classes & `ToolRegistry.call()` |
-| 6 | Verification, risk engine & security | ✅ Core / ⚠️ Stubs | `RiskEngine`, `DeterministicVerifier`, `GroundingVerifier` implemented; `ApprovalService` is stub |
-| 7 | React frontend & API routes | ✅ Done | `health`, `workflows`, `approvals` implemented; `documents.py` placeholder; plain CSS frontend builds cleanly |
-| 8 | Evaluation, observability & CI | ⚠️ Fixes needed | `cases.json` (35 cases) & LangSmith `@traceable` done; `mypy` has 14 errors failing CI; `run_eval.py` & `ablations.py` need schema/import alignment |
-| 9 | Docker, deployment & hardening | ✅ Ready to deploy | `Dockerfile`, `.dockerignore`, `render.yaml`, `docker-compose.yml`, `wrangler.toml`, `Docs/deployment.md` ready |
-| 10 | Demo polish & documentation | ✅ Done | `scripts/demo.py` (offline simulation works; `--live` needs Phase 4/5/8 wiring fixes), `Docs/demo_walkthrough.md` |
+**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **222 tests pass** (115 unit, 28 integration, 79 workflow); `ruff` clean; `mypy` 0 errors.
+
+| Roadmap step | What it delivered | Status |
+|---|---|---|
+| 0 | Real-Postgres test fixtures, `FakeGateway` | ✅ Done |
+| 1 | App starts; checkpointer attached (`app.state.graph`) | ✅ Done |
+| 2 | Extractor/planner call the gateway correctly; schema hint, one re-ask, timeout | ✅ Done |
+| 3 | Node wiring; `bind_args()` (LLM never supplies IDs, amounts, FX rates, keys); `Decimal` total with FX; default-plan fallback | ✅ Done |
+| 4 | `approval_gate_node` with `interrupt()`; Tier 0 → PO node; clarification exit | ✅ Done |
+| 5 | `workflow_runs`, `tool_invocations`, `approval_requests`, append-only `audit_logs`; row-locked approvals; atomic idempotent PO; startup recovery | ✅ Done |
+| 6 | Budget reservation inside the PO transaction; reviewer quantity edits re-run all checks; blacklisted vendors hard-blocked | ✅ Done |
+| 7 | Auth with roles on every business route; clean error bodies; `migrate.py` password redaction | ⏳ Next |
+| 8–9 | Real deterministic math check; real grounding (synthesis + Gemini); retrieval quality and policy-conflict rule | ⏳ Pending |
+| 10–12 | Seed/ingest alignment, rate limit, prompt guard; ProcureBench + ablations runnable; CI with Postgres | ⏳ Pending |
+| 13–14 | Read endpoints for the UI; frontend rebuild | ⏳ Pending |
+| 15–17 | Docker/deploy fixes, deployment, final docs | ⏳ Pending |
+
+**Still true — do not assume otherwise:**
+- No authentication on business routes: anyone can submit, approve or reject.
+- `DeterministicVerifier.verify_arithmetic` compares a number with itself (never fails); `GroundingVerifier` checks a hardcoded sentence and fails open; policy-conflict detection cannot fire.
+- No real LLM call has been made by the new code paths; nothing is deployed; migration 002 is not on Neon.
+- The frontend does not send an auth header and does not know the `AWAITING_CLARIFICATION` status.
 
 ## Common Commands
 ```bash
@@ -127,7 +136,11 @@ cd frontend
 npm install
 npm run dev
 
-# Run all unit tests (92 tests total; 79 marked -m unit, 13 unmarked in test_orchestration.py)
+# Tests need a local pgvector Postgres on port 5433 (integration + workflow suites):
+#   PowerShell: $env:AVERON_DB_PORT = "5433"; docker compose up db -d
+uv run pytest tests/ -v          # all 222 tests
+
+# Unit tests only (no database needed)
 uv run pytest tests/unit/ -v
 
 # Lint + typecheck

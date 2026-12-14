@@ -11,8 +11,8 @@ Averon is a stateful agentic AI workflow service engineered to automate enterpri
 | Component | Technology | Implementation Status |
 |---|---|---|
 | **Language & Environment** | Python 3.13.6 · uv 0.11.6 | Active (`src/averon/` src-layout) |
-| **Backend API** | FastAPI + Uvicorn | `health`, `workflows`, `approvals` routes implemented (`documents` route is still a placeholder) |
-| **Agent Orchestration** | **LangGraph 1.x** | `StateGraph` DAG execution, conditional routing, durable `interrupt_before=["post_approval_node"]` |
+| **Backend API** | FastAPI + Uvicorn | `health`, `workflows`, `approvals` routes implemented (`documents` route is still a placeholder). Status and results are read from the `workflow_runs` table |
+| **Agent Orchestration** | **LangGraph 1.x** | `StateGraph` DAG execution, conditional routing, durable Postgres checkpointing, HITL pause via dynamic `interrupt()` in the side-effect-free `approval_gate_node` |
 | **LLM Gateway** | **LiteLLM SDK** | Provider-agnostic routing across Groq (primary/fast fallback) and Gemini (verifier) with exponential backoff retries |
 | **Database & Vector Search** | **Neon Serverless Postgres** | Relational tables, `pgvector` embeddings (`halfvec(768)`) + `tsvector` full-text search, Neon project configured (`.neon`) |
 | **Retrieval Engine (RAG)** | Hybrid `pgvector` + `tsvector` | Reciprocal Rank Fusion (SQL RRF) combining semantic cosine distance and BM25 rank, validated by CRAG grading |
@@ -27,27 +27,30 @@ Averon is a stateful agentic AI workflow service engineered to automate enterpri
 2. **Deterministic arithmetic:** Core financial calculations, currency conversions, and budget sufficiency checks run in Python `Decimal` (`math_engine.py` + `deterministic.py`).
 3. **Deterministic risk classification:** Risk tiers (Tier 0: Auto-approve ≤ $500; Tier 1: Manager approval ≤ $5,000; Tier 2: Finance sign-off) are computed in pure Python rules (`RiskEngine`) — never by an LLM.
 4. **Cross-family verification:** Primary planning and claims (Groq LLaMA models) are verified by an independent model family (Gemini) to eliminate same-model self-preference bias.
-5. **Durable HITL governance:** Mutating tools (`create_purchase_order`) run strictly in `post_approval_node` *after* human approval and enforce `UNIQUE(idempotency_key)` in PostgreSQL.
-6. **Modern Google SDK:** Uses the unified `google-genai` SDK (`from google import genai`) rather than deprecated `google-generativeai`.
+5. **Durable HITL governance:** Mutating tools (`create_purchase_order`) run strictly in `post_approval_node`. Tier 1/2 pause first in `approval_gate_node`; Tier 0 goes straight there. The PO insert, budget reservation and audit rows share one transaction, with `UNIQUE(idempotency_key)` in PostgreSQL.
+6. **Tool arguments are bound in code:** the LLM chooses which tools run; vendor IDs, amounts, FX rates and idempotency keys are built by `bind_args()` from verified data.
+7. **Modern Google SDK:** Uses the unified `google-genai` SDK (`from google import genai`) rather than deprecated `google-generativeai`.
 
 ---
 
-## Current Repository Status (Verified 2026-12-14)
+## Current Repository Status (Verified 2026-12-15)
 
-All 10 phases have been built out in the codebase. Below is the verified live status of each area:
+The original Phases 0–10 scaffold could not start or complete a workflow. A 17-step hardening roadmap is fixing that with tests against a real Postgres. **Hardening roadmap Steps 0–6 of 17 complete (2026-12-15).**
 
 | Area | Current Status | Details |
 |---|---|---|
-| **Unit Tests** | ✅ **92/92 Passing** | `uv run pytest tests/unit/ -v` passes all 92 tests (`-m unit` runs 79; 13 tests in `test_orchestration.py` lack the `@pytest.mark.unit` marker). |
-| **Ruff Lint** | ✅ **Clean** | `uv run ruff check src/ tests/ evals/ scripts/` passes with 0 errors. |
-| **Frontend Build** | ✅ **Clean** | `cd frontend && npm run build` (`tsc && vite build`) compiles cleanly into `frontend/dist/`. |
-| **Demo CLI** | ✅ **Offline Works** | `uv run python scripts/demo.py` runs all 3 canonical scenarios in offline simulation mode. |
-| **Mypy Type Check** | ❌ **14 Errors** | `uv run mypy src/averon/ --ignore-missing-imports` fails on 14 errors across 5 files (`store.py`, `embedder.py`, `extractor.py`, `dag_planner.py`, `nodes.py`). |
-| **Live Runtime Wiring** | ⚠️ **Fixes Needed** | `extractor.py` & `dag_planner.py` call `LLMGateway.complete()` with mismatched kwargs/return unpacking; `nodes.py` has arg mismatches with `retrieval/` and `ToolRegistry.call()`. |
-| **Eval Runners** | ⚠️ **Fixes Needed** | `evals/run_eval.py` and `evals/ablations.py` need field/import alignment (`cases.json` schema, `/api/v1/workflows/{id}`, `averon.retrieval`, `.math_ok`) before live runs; `evals/reports/` has no generated reports yet. |
-| **Remaining Stubs** | ⚠️ **Pending** | `api/routes/documents.py`, `approval/approval_service.py`, `tools/notifier.py`, and empty test packages (`tests/integration/`, `tests/workflow/`, `tests/fault_injection/`). |
+| **Tests** | ✅ **222 passing** | 115 unit, 28 integration, 79 workflow. Integration and workflow suites run the real graph, tools and SQL against a local pgvector Postgres; only the LLM, embedding API and FX HTTP call are faked. |
+| **Ruff / Mypy** | ✅ **Clean / 0 errors** | `uv run ruff check src/ tests/ evals/ scripts/` and `uv run mypy src/averon/ --ignore-missing-imports`. |
+| **End-to-end workflow** | ✅ **Works locally** | Submit → extract → plan → retrieve → tools → verify → risk → (approval) → PO → packet, with rows in `workflow_runs`, `approval_requests`, `audit_logs`, `purchase_orders`. |
+| **HITL** | ✅ **Works locally** | Approve, reject, quantity edit with full re-check, re-approval when an edit raises the tier, restart recovery. |
+| **Financial safety** | ✅ **Works locally** | `Decimal` totals with FX, atomic budget reservation, one PO per workflow under concurrency, blacklisted vendors blocked. |
+| **Authentication** | ❌ **Not wired** | Anyone can submit, approve or reject (roadmap Step 7). |
+| **Verification quality** | ⚠️ **Weak** | The deterministic math check cannot fail and grounding checks a fixed sentence (Step 8); retrieval quality and policy-conflict detection are unproven (Step 9). |
+| **Eval runners** | ⚠️ **Not runnable** | `evals/run_eval.py` and `evals/ablations.py` still need alignment (Step 11); no reports generated. |
+| **Frontend** | ⚠️ **Outdated** | Builds cleanly but sends no auth header and does not handle `AWAITING_CLARIFICATION` (Step 14). |
+| **Deployment** | ❌ **Not deployed** | Migration `002_persistence.sql` is not applied to Neon. No real LLM call has been made by the new code paths. |
 
-See [`Docs/progress.md`](Docs/progress.md) for the full phase-by-phase breakdown and line-level issue tracking.
+See [`Docs/progress.md`](Docs/progress.md) for the step-by-step record and the open issue list.
 
 ---
 
@@ -57,7 +60,11 @@ See [`Docs/progress.md`](Docs/progress.md) for the full phase-by-phase breakdown
 # 1. Install backend dependencies
 uv sync
 
-# 2. Run all unit tests (mocked — no live APIs required)
+# 2. Start the local test database (pgvector Postgres on port 5433), then run all tests
+#    PowerShell: $env:AVERON_DB_PORT = "5433"; docker compose up db -d
+#    bash:       AVERON_DB_PORT=5433 docker compose up db -d
+uv run pytest tests/ -v
+#    Unit tests only (no database needed):
 uv run pytest tests/unit/ -v
 
 # 3. Check linting
