@@ -307,7 +307,7 @@ class FakeGateway:
     Stand-in for LLMGateway: returns scripted answers instead of calling an LLM.
 
     Script structured answers by response model class, plain-text answers with `text`
-    (a string, or a function that gets the messages and returns a string):
+    (a string, or a function that gets (messages, model) and returns a string):
         gw = FakeGateway({ExtractedRequest: extracted, ExecutionPlan: plan}, text="1: SUPPORTED")
     An Exception as an answer is raised instead of returned.
     Every call is recorded in gw.calls. Returns the same 3-tuple as the real gateway.
@@ -327,7 +327,7 @@ class FakeGateway:
     ) -> tuple[BaseModel | str, int, int]:
         self.calls.append({"model": model, "messages": messages, "response_model": response_model})
         if response_model is None:
-            text = self.text(messages) if callable(self.text) else self.text
+            text = self.text(messages, model) if callable(self.text) else self.text
             if isinstance(text, Exception):
                 raise text
             return text, 10, 5

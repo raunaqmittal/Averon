@@ -3,10 +3,10 @@ CDW-001,CDW Corp,PREFERRED,LOW,true,true,500.00,Hardware/Electronics,procurement
 DELL-001,Dell Technologies,PREFERRED,LOW,true,true,500.00,Hardware/Electronics,enterprise@dell.com
 LENOVO-001,Lenovo Enterprise,PREFERRED,LOW,true,true,500.00,Hardware/Electronics,b2b@lenovo.com
 MSFT-001,Microsoft Corporation,PREFERRED,LOW,true,true,500.00,Software/Cloud,enterprise@microsoft.com
-GOOG-001,Google Workspace,PREFERRED,LOW,true,true,500.00,Software/Cloud,workspace-sales@google.com
-AMZN-001,Amazon Web Services,PREFERRED,LOW,true,true,500.00,Cloud Infrastructure,aws-enterprise@amazon.com
+GOOG-001,Google LLC,PREFERRED,LOW,true,true,500.00,Software/Cloud,workspace-sales@google.com
+AWS-001,Amazon Web Services,APPROVED,LOW,true,true,0.00,Cloud Infrastructure,aws-enterprise@amazon.com
 ZOOM-001,Zoom Video Communications,APPROVED,LOW,true,true,0.00,SaaS/Communications,enterprise@zoom.us
 SLACK-001,Slack Technologies,APPROVED,LOW,true,true,0.00,SaaS/Communications,enterprise@slack.com
 ADOBE-001,Adobe Inc,APPROVED,MEDIUM,true,false,0.00,Software/Creative,enterprise@adobe.com
-EUROM-001,EuroMetric GmbH,APPROVED,MEDIUM,true,true,0.00,SaaS/Analytics,sales@eurometric.de
-SHADOWAI-001,ShadowAI Labs,UNAPPROVED,HIGH,false,false,0.00,AI/Research,
+EURO-001,EuroMetric Software GmbH,APPROVED,MEDIUM,true,true,0.00,SaaS/Analytics,sales@eurometric.de
+SHADOW-001,ShadowTech Industries,BLACKLISTED,HIGH,false,false,0.00,Hardware/Electronics,

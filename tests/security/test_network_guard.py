@@ -261,6 +261,6 @@ async def test_local_postgres_works_with_the_guard_active(db, network_guard):
 
     async with get_connection() as conn, conn.cursor() as cur:          # async pool
         await cur.execute("SELECT COUNT(*) FROM enterprise_vendors")
-        assert (await cur.fetchone())[0] == 6
+        assert (await cur.fetchone())[0] == 11     # one per row of preferred_vendors.csv
 
     assert network_guard == []

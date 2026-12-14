@@ -274,8 +274,10 @@ async def test_missing_mandatory_field_asks_for_clarification_without_running_to
     assert run.calls == []                                     # no tool of any kind ran
     assert _po_rows(clean_db) == 0
 
-    # Only the extraction LLM call happened — the planner was never asked
-    assert [c["response_model"] for c in run.fakes.llm.calls] == [ExtractedRequest]
+    # Only the injection screening (roadmap Step 10) and the extraction happened —
+    # the planner was never asked
+    assert [c["response_model"] for c in run.fakes.llm.calls] == [None, ExtractedRequest]
+    assert run.fakes.llm.calls[0]["model"] == nodes._settings.llm_tier_guard
     assert ExecutionPlan not in [c["response_model"] for c in run.fakes.llm.calls]
 
     packet = state.values["final_packet"]

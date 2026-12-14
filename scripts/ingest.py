@@ -50,6 +50,10 @@ DOCUMENT_REGISTRY: dict[str, tuple] = {
         "hardware_cap_schedule", "Hardware & Equipment Cap Schedule",
         "CAP_SCHEDULE", "v2.0", "ACTIVE", "2025-01-01",
     ),
+    "budget_guide.md": (
+        "budget_guide", "Cost Center & Budget Management Guide",
+        "POLICY", "v2.1", "ACTIVE", "2026-01-01",
+    ),
 }
 
 

@@ -43,7 +43,7 @@ Never trade essential security, validation, reliability or test coverage for few
 | Agent Orchestration | LangGraph 1.x | Working end to end (`state.py`, `nodes.py`, `graph.py`, `runner.py`); Postgres checkpointer attached via `app.state.graph` |
 | Tracing & Observability | LangSmith | Wired in `src/averon/llm/gateway.py` via conditional `@traceable` (`LANGSMITH_TRACING=true`) |
 | LLM Routing | LiteLLM SDK | Implemented in `LLMGateway` (Groq primary/fallback, Gemini verifier, retry/backoff) |
-| Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | `001_initial_schema.sql` applied to Neon + seeded. **`002_persistence.sql` and `003_auth.sql` are NOT yet applied to Neon** (local test DB only) |
+| Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | `001_initial_schema.sql` applied to Neon + seeded. **`002_persistence.sql`, `003_auth.sql` and `004_hnsw_index.sql` are NOT yet applied to Neon** (local test DB only) |
 | RAG | `pgvector` HNSW + `tsvector` GIN, SQL RRF, CRAG grading | Implemented in `src/averon/retrieval/` (`parser`, `chunker`, `embedder`, `store`, `crag`) |
 | Auth | Bearer API key per user | `current_user` / `reviewer` dependencies in `api/middleware.py` on every business route; keys SHA-256 hashed in `users`; roles REQUESTER / MANAGER / FINANCE / ADMIN; reviewer authority checked in `ApprovalService.decide()` |
 | Evaluation | ProcureBench-35 + ablations | `evals/procurebench/cases.json` (35 cases) written; `run_eval.py` & `ablations.py` still need API/schema alignment (roadmap Step 11) |
@@ -56,7 +56,7 @@ Never trade essential security, validation, reliability or test coverage for few
 | `llm_tier_fast` | `groq/llama-3.1-8b-instant` | Intent extraction, CRAG chunk grading |
 | `llm_tier_reasoning` | `groq/llama-3.3-70b-versatile` | DAG planning, final synthesis |
 | `llm_tier_verifier` | `gemini/gemini-2.0-flash-lite` | Cross-family hallucination check |
-| `llm_tier_guard` | `groq/llama-prompt-guard-2-86m` | Prompt injection guard (configured; middleware screening pending) |
+| `llm_tier_guard` | `groq/llama-prompt-guard-2-86m` | Prompt-injection screening of every request before extraction (`screen_for_injection` in `planner/extractor.py`); only a clean verdict allows auto-approval |
 
 ## Project Structure
 ```
@@ -66,7 +66,7 @@ src/averon/           ← Main Python package (src layout)
   api/                ← FastAPI layer (ONLY module that imports fastapi)
   schemas/            ← Pydantic v2 data contracts
   llm/                ← LiteLLM gateway (LangSmith @traceable) + prompt templates
-  db/                 ← psycopg3 pool, SQL migrations (001–003), workflow_store.py (durable run records), audit.py (append-only audit), users.py (API-key lookup)
+  db/                 ← psycopg3 pool, SQL migrations (001–004), workflow_store.py (durable run records), audit.py (append-only audit), users.py (API-key lookup)
   retrieval/          ← RAG pipeline (parser, chunker, embedder, store, crag)
   tools/              ← External tool registry (registry + bind_args, erp_db, fx_api, math_engine, notifier [stub])
   planner/            ← Intent extraction + DAG planning
@@ -123,9 +123,9 @@ Employee submits a natural-language purchase request. The agent:
 
 ## Implementation Status & Known Verification State
 
-**Hardening roadmap Steps 0–8 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
+**Hardening roadmap Steps 0–10 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
 
-**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **354 tests pass** (148 unit, 28 integration, 99 workflow, 79 security); `ruff` clean; `mypy` 0 errors.
+**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **411 tests pass** (148 unit, 28 integration, 156 workflow, 79 security); `ruff` clean; `mypy` 0 errors.
 
 | Roadmap step | What it delivered | Status |
 |---|---|---|
@@ -138,15 +138,15 @@ Employee submits a natural-language purchase request. The agent:
 | 6 | Budget reservation inside the PO transaction; reviewer quantity edits re-run all checks; blacklisted vendors hard-blocked | ✅ Done |
 | 7 | API-key auth with roles on every business route; reviewer authority + identity on approvals; safe error bodies; credentials removed from script output | ✅ Done |
 | 8 | Independent deterministic total check; synthesis + cross-family grounding against tool results and policy text; fail-closed | ✅ Done |
-| 9 | Retrieval quality: OR tsquery, HNSW, policy-conflict rule, batched CRAG, citations in the packet | ⏳ Next |
-| 10–12 | Seed/ingest alignment, rate limit, prompt guard; ProcureBench + ablations runnable; CI with Postgres | ⏳ Pending |
+| 9 | Retrieval: any-word full-text leg, one batched CRAG call, pure-Python policy-conflict rule, citations in the packet, HNSW index (migration 004) | ✅ Done |
+| 10 | Vendor registry seeded from `preferred_vendors.csv`; budget guide ingested; per-user rate limit (429); prompt-injection screening | ✅ Done |
+| 11–12 | ProcureBench + ablations runnable; CI with Postgres | ⏳ Next |
 | 13–14 | Read endpoints for the UI; frontend rebuild | ⏳ Pending |
 | 15–17 | Docker/deploy fixes, deployment, final docs | ⏳ Pending |
 
 **Still true — do not assume otherwise:**
-- Policy-conflict detection cannot fire, the lexical search leg rarely matches, and retrieval quality is unproven (Step 9).
-- Rate limits and the prompt-injection guard are configured but unused (Step 10).
-- No real LLM call has been made by the new code paths; nothing is deployed; migrations 002 and 003 are not on Neon and no users are seeded there.
+- Retrieval quality with real embeddings and a real grader is unmeasured, and the guard model's real reply format is unverified (both read conservatively; Steps 11 / 16).
+- No real LLM call has been made by the new code paths; nothing is deployed; migrations 002–004 are not on Neon and no users are seeded there.
 - The frontend sends no API key (every call returns 401) and does not know the `AWAITING_CLARIFICATION` status (Step 14).
 - Tests must never reach any external service. `tests/conftest.py` installs a network guard (localhost only) that fails a test on any outside connection attempt, even a swallowed one. Fake the gateway (`FakeGateway`) instead. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows; not yet run on Linux CI.
 
@@ -167,7 +167,7 @@ npm run dev
 
 # Tests need a local pgvector Postgres on port 5433 (integration + workflow suites):
 #   PowerShell: $env:AVERON_DB_PORT = "5433"; docker compose up db -d
-uv run pytest tests/ -v          # all 354 tests
+uv run pytest tests/ -v          # all 411 tests
 
 # Unit tests only (no database needed)
 uv run pytest tests/unit/ -v

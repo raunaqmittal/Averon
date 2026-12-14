@@ -181,3 +181,19 @@ async def running_ids() -> list[str]:
             "SELECT id FROM workflow_runs WHERE status = 'RUNNING' ORDER BY created_at"
         )
         return [str(r[0]) for r in await cur.fetchall()]
+
+
+async def count_recent_runs(user_id: str) -> tuple[int, int]:
+    """How many workflows this user submitted in the last hour and the last 24 hours."""
+    async with get_connection() as conn, conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '1 hour'),
+                   COUNT(*)
+            FROM workflow_runs
+            WHERE user_id = %s AND created_at > NOW() - INTERVAL '24 hours'
+            """,
+            (user_id,),
+        )
+        row = await cur.fetchone()
+    return row[0], row[1]  # type: ignore[index]

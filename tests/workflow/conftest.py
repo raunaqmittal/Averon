@@ -17,6 +17,7 @@ HONEST_RATIONALE = Synthesis(claims=[
     "The total was computed by the system",
 ])
 ALL_SUPPORTED = "1: SUPPORTED\n2: SUPPORTED\n3: SUPPORTED"
+ALL_RELEVANT = "\n".join(f"{i}: CORRECT" for i in range(1, 6))
 
 
 class Fakes:
@@ -27,14 +28,20 @@ class Fakes:
         self.calls: list[tuple] = []     # (tool_name, args, workflow_id)
         self.llm: FakeGateway | None = None
 
-    def set_llm(self, extracted, plan, rationale=HONEST_RATIONALE, verdicts=ALL_SUPPORTED) -> None:  # noqa: ANN001
+    def set_llm(self, extracted, plan, rationale=HONEST_RATIONALE, verdicts=ALL_SUPPORTED,  # noqa: ANN001
+                grades=ALL_RELEVANT, guard="BENIGN") -> None:
         """
-        Script the LLM. `rationale` is what the reasoning model writes (a Synthesis, or an
-        Exception to raise); `verdicts` is the verifier model's reply (text, or an Exception).
+        Script the LLM. Each reply is text, or an Exception to raise:
+          rationale  what the reasoning model writes (a Synthesis)
+          verdicts   the verifier model's reply to the claims
+          grades     the CRAG grader's reply for the retrieved chunks (one call for all)
+          guard      the prompt-injection guard's reply
         """
-        def text_reply(messages: list[dict]):
+        def text_reply(messages: list[dict], model: str):
+            if model == nodes._settings.llm_tier_guard:
+                return guard              # prompt-injection screening
             if "relevance grader" in messages[-1]["content"]:
-                return "CORRECT"          # CRAG chunk grading
+                return grades             # CRAG chunk grading
             return verdicts               # grounding verifier
 
         self.llm = FakeGateway(
@@ -69,9 +76,9 @@ def fakes(monkeypatch):
 def run(app, policies, fakes):
     """run(extracted, plan) → graph state after the workflow stops (END or HITL pause)."""
 
-    async def _run(extracted, plan, **llm):
+    async def _run(extracted, plan, request_text="synthetic test request", **llm):
         fakes.set_llm(extracted, plan, **llm)
-        return await start(app.state.graph)
+        return await start(app.state.graph, request_text=request_text)
 
     _run.calls = fakes.calls
     _run.fakes = fakes

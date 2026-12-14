@@ -202,7 +202,7 @@ async def test_retrieval_returns_graded_active_policy_chunks(run):
 
 async def test_retrieval_failure_blocks_auto_approval(run, monkeypatch):
     class BrokenEmbedder:
-        async def embed(self, texts):
+        async def embed(self, texts, task_type="RETRIEVAL_DOCUMENT"):
             raise ConnectionError("embedding API unreachable")
 
     state = await run(MICE, llm_plan())      # sanity: same request is Tier 0 when healthy

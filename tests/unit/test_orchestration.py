@@ -229,13 +229,19 @@ async def test_intake_node_calls_extractor():
 
     fake = ExtractedRequest.model_validate(FAKE_EXTRACTED)
 
-    with patch("averon.orchestration.nodes._extractor") as mock_ext:
+    # Roadmap Step 10 added prompt-injection screening before extraction; faked here too
+    screen = AsyncMock(return_value=("CLEAN", 5))
+    with (
+        patch("averon.orchestration.nodes._extractor") as mock_ext,
+        patch("averon.orchestration.nodes.screen_for_injection", screen),
+    ):
         mock_ext.extract = AsyncMock(return_value=(fake, 30))
         result = await intake_node(_base_state())
 
     assert "extracted_request" in result
     assert result["extracted_request"]["vendor_name"] == "CDW Corp"
-    assert result["total_tokens"] == 30
+    assert result["total_tokens"] == 35          # 30 extraction + 5 screening
+    assert result["injection_screen"] == "CLEAN"
 
 
 # ---------------------------------------------------------------------------

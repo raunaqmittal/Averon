@@ -25,7 +25,10 @@ BATCH_SIZE = 100
 class EmbeddingProvider:
     """Abstract base — swap implementations without changing calling code."""
 
-    async def embed(self, texts: list[str]) -> list[list[float]]:
+    async def embed(
+        self, texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT"
+    ) -> list[list[float]]:
+        """task_type: RETRIEVAL_DOCUMENT when storing text, RETRIEVAL_QUERY when searching."""
         raise NotImplementedError
 
 
@@ -40,7 +43,9 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
     def __init__(self, api_key: str):
         self._client = genai.Client(api_key=api_key)
 
-    async def embed(self, texts: list[str]) -> list[list[float]]:
+    async def embed(
+        self, texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT"
+    ) -> list[list[float]]:
         """
         Embed a list of texts. Returns one vector per text.
         Automatically batches if len(texts) > BATCH_SIZE.
@@ -53,22 +58,22 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         # Process in batches to respect API limits
         for i in range(0, len(texts), BATCH_SIZE):
             batch = texts[i : i + BATCH_SIZE]
-            batch_embeddings = await self._embed_batch(batch)
+            batch_embeddings = await self._embed_batch(batch, task_type)
             all_embeddings.extend(batch_embeddings)
 
         return all_embeddings
 
-    async def _embed_batch(self, texts: list[str]) -> list[list[float]]:
+    async def _embed_batch(self, texts: list[str], task_type: str) -> list[list[float]]:
         """Call Gemini embedding API for one batch. Runs in thread pool."""
         loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(None, self._sync_embed, texts)
+        return await loop.run_in_executor(None, self._sync_embed, texts, task_type)
 
-    def _sync_embed(self, texts: list[str]) -> list[list[float]]:
+    def _sync_embed(self, texts: list[str], task_type: str) -> list[list[float]]:
         """Synchronous Gemini API call (google-genai SDK is sync for embeddings)."""
         result = self._client.models.embed_content(
             model=EMBEDDING_MODEL,
             contents=texts,
-            config=genai_types.EmbedContentConfig(task_type="RETRIEVAL_DOCUMENT"),
+            config=genai_types.EmbedContentConfig(task_type=task_type),
         )
         # result.embeddings is a list of ContentEmbedding objects
         vectors = [list(e.values or []) for e in result.embeddings or []]
@@ -87,7 +92,9 @@ class FakeEmbeddingProvider(EmbeddingProvider):
     cosine distance undefined.)
     """
 
-    async def embed(self, texts: list[str]) -> list[list[float]]:
+    async def embed(
+        self, texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT"
+    ) -> list[list[float]]:
         vectors = []
         for text in texts:
             vec = [0.0] * EMBEDDING_DIM

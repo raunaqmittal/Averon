@@ -264,7 +264,7 @@ async def test_missing_rationale_blocks_auto_approval(run, clean_db, rationale):
 async def test_missing_evidence_does_not_mean_verified(run, clean_db, monkeypatch):
     """Retrieval is down AND the verifier skips a claim: still no auto-approval."""
     class BrokenEmbedder:
-        async def embed(self, texts):
+        async def embed(self, texts, task_type="RETRIEVAL_DOCUMENT"):
             raise ConnectionError("embedding API unreachable")
 
     monkeypatch.setattr(nodes, "_embedder", BrokenEmbedder())

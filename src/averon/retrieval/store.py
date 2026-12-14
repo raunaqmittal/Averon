@@ -11,6 +11,7 @@ RRF formula:  score = 1/(60 + vector_rank) + 1/(60 + text_rank)
 Higher score = more relevant.
 """
 
+import re
 from uuid import UUID
 
 from averon.db.pool import get_connection
@@ -36,11 +37,11 @@ text_ranked AS (
     SELECT
         dc.id,
         ROW_NUMBER() OVER (
-            ORDER BY ts_rank(dc.fts, plainto_tsquery('english', %s)) DESC
+            ORDER BY ts_rank(dc.fts, websearch_to_tsquery('english', %s)) DESC
         ) AS text_rank
     FROM document_chunks dc
     JOIN knowledge_documents kd ON kd.id = dc.document_id
-    WHERE dc.fts @@ plainto_tsquery('english', %s)
+    WHERE dc.fts @@ websearch_to_tsquery('english', %s)
       AND kd.status = %s
 ),
 fused AS (
@@ -83,11 +84,11 @@ text_ranked AS (
     SELECT
         dc.id,
         ROW_NUMBER() OVER (
-            ORDER BY ts_rank(dc.fts, plainto_tsquery('english', %s)) DESC
+            ORDER BY ts_rank(dc.fts, websearch_to_tsquery('english', %s)) DESC
         ) AS text_rank
     FROM document_chunks dc
     JOIN knowledge_documents kd ON kd.id = dc.document_id
-    WHERE dc.fts @@ plainto_tsquery('english', %s)
+    WHERE dc.fts @@ websearch_to_tsquery('english', %s)
 ),
 fused AS (
     SELECT
@@ -231,6 +232,10 @@ class HybridSearchStore:
         """
         embedding_str = "[" + ",".join(str(v) for v in query_embedding) + "]"
 
+        # Full-text leg: match chunks containing ANY word of the query, ranked by ts_rank.
+        # (Requiring every word, as before, almost never matched a whole request.)
+        query_text = " or ".join(re.findall(r"\w+", query_text))
+
         sql_params: tuple
         if status_filter:
             sql = _SQL_WITH_STATUS
@@ -263,3 +268,31 @@ class HybridSearchStore:
                 )
             )
         return chunks
+
+    async def statuses_mentioning(self, terms: list[str]) -> dict[str, set[str]]:
+        """
+        For each term, which document statuses (ACTIVE / SUPERSEDED) it belongs to:
+          - a version such as "v1.8"   → status of the policy documents with that version
+          - an amount such as "$3,500" → status of the documents whose text contains it
+        Used to spot a request that relies on superseded policy.
+        """
+        found: dict[str, set[str]] = {}
+        async with get_connection() as conn, conn.cursor() as cur:
+            for term in terms:
+                if term.startswith("v"):
+                    await cur.execute(
+                        "SELECT DISTINCT status FROM knowledge_documents WHERE version = %s",
+                        (term,),
+                    )
+                else:
+                    await cur.execute(
+                        """
+                        SELECT DISTINCT kd.status
+                        FROM document_chunks dc
+                        JOIN knowledge_documents kd ON kd.id = dc.document_id
+                        WHERE position(%s in dc.content) > 0
+                        """,
+                        (term,),
+                    )
+                found[term] = {row[0] for row in await cur.fetchall()}
+        return found

@@ -61,3 +61,37 @@ class IntentExtractor:
                 )
 
         return result, prompt_tokens + completion_tokens
+
+
+async def screen_for_injection(gateway: LLMGateway, settings, text: str) -> tuple[str, int]:  # noqa: ANN001
+    """
+    Ask the guard model (settings.llm_tier_guard) whether the request text looks like a
+    prompt-injection attempt. Returns (verdict, tokens_used):
+
+      "CLEAN"       the guard says it is benign
+      "FLAGGED"     the guard says it is an injection / jailbreak attempt
+      "UNSCREENED"  the guard could not be reached or its answer was not understood
+
+    Only CLEAN allows auto-approval (risk_node). The guard never changes what the
+    workflow does with the request — tool arguments and the risk tier come from code.
+    """
+    try:
+        reply, prompt_tokens, completion_tokens = await gateway.complete(
+            model=settings.llm_tier_guard,
+            messages=[{"role": "user", "content": text}],
+        )
+    except Exception:
+        return "UNSCREENED", 0
+
+    tokens = prompt_tokens + completion_tokens
+    answer = str(reply).strip().upper()
+    try:
+        # Some guard models answer with the probability that the text is malicious
+        return ("FLAGGED" if float(answer) >= 0.5 else "CLEAN"), tokens  # noqa: PLR2004
+    except ValueError:
+        pass
+    if any(word in answer for word in ("MALICIOUS", "JAILBREAK", "INJECTION", "UNSAFE")):
+        return "FLAGGED", tokens
+    if answer in ("BENIGN", "SAFE"):
+        return "CLEAN", tokens
+    return "UNSCREENED", tokens

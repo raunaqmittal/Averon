@@ -33,12 +33,13 @@ from averon.config import get_settings
 from averon.llm.gateway import GatewayError, LLMGateway
 from averon.orchestration.state import WorkflowState
 from averon.planner.dag_planner import DAGPlanner, PlannerError
-from averon.planner.extractor import IntentExtractor
-from averon.retrieval.crag import CRAGGrader
+from averon.planner.extractor import IntentExtractor, screen_for_injection
+from averon.retrieval.crag import CRAGGrader, cited_policy_terms, find_policy_conflict
 from averon.retrieval.embedder import EmbeddingProvider, GeminiEmbeddingProvider
 from averon.retrieval.store import HybridSearchStore
 from averon.schemas.approval import RiskTier
 from averon.schemas.decision import (
+    PolicyCitation,
     ProcurementDecisionPacket,
     VerificationReport,
     WorkflowStatus,
@@ -139,15 +140,18 @@ async def _run_step(step: PlanStep, extracted: dict, done: dict, workflow_id: st
 # ---------------------------------------------------------------------------
 
 async def intake_node(state: WorkflowState) -> dict:
-    """Extract structured fields from the raw request text."""
+    """Screen the raw request for prompt injection, then extract structured fields."""
+    screen, guard_tokens = await screen_for_injection(_gateway, _settings, state["raw_request"])
+
     req = WorkflowRequest(
         request_text=state["raw_request"],
         department=state.get("department"),
     )
     extracted, tokens = await _extractor.extract(req)
     return {
+        "injection_screen": screen,
         "extracted_request": extracted.model_dump(mode="json"),
-        "total_tokens": state.get("total_tokens", 0) + tokens,
+        "total_tokens": state.get("total_tokens", 0) + tokens + guard_tokens,
     }
 
 
@@ -190,9 +194,14 @@ async def retrieval_node(state: WorkflowState) -> dict:
     ).strip()
 
     try:
-        [embedding] = await _get_embedder().embed([query])
-        chunks = await _store.hybrid_search(query, embedding, top_k=5)
+        [embedding] = await _get_embedder().embed([query], task_type="RETRIEVAL_QUERY")
+        chunks = await _store.hybrid_search(query, embedding, top_k=5)   # ACTIVE policy only
         result, tokens = await _crag.grade(query, chunks)
+
+        # Does the request itself rely on superseded policy (e.g. "v1.8", "$3,500")?
+        terms = cited_policy_terms(state.get("raw_request") or "")
+        result.conflict_detail = find_policy_conflict(await _store.statuses_mentioning(terms))
+        result.policy_conflict_detected = result.conflict_detail is not None
     except Exception as exc:
         # Retrieval is evidence, not a tool the workflow can't live without:
         # keep going, but record the failure so risk_node blocks auto-approval.
@@ -367,6 +376,10 @@ async def risk_node(state: WorkflowState) -> dict:
         blocks.append("Policy retrieval failed — Tier 0 blocked")
     if not verification_report.get("grounding_ok", False):   # missing = not verified
         blocks.append("Grounding verification failed — Tier 0 blocked")
+    if state.get("injection_screen") == "FLAGGED":
+        blocks.append("Request flagged as a possible prompt injection — Tier 0 blocked")
+    elif state.get("injection_screen") != "CLEAN":           # guard unavailable = not screened
+        blocks.append("Prompt-injection screening did not run — Tier 0 blocked")
     if blocks and tier == RiskTier.TIER_0:
         tier = RiskTier.TIER_1
 
@@ -582,6 +595,20 @@ async def finalize_node(state: WorkflowState) -> dict:
     blocked = state.get("blocked_reason")
     edited = state.get("original_quantity") is not None
 
+    # The ACTIVE policy passages that were graded relevant (the evidence used)
+    citations = [
+        PolicyCitation(
+            doc_key=chunk["doc_key"],
+            doc_version=chunk["doc_version"],
+            section_heading=chunk.get("section_heading"),
+            page_num=chunk.get("page_num"),
+            excerpt=chunk["content"][:300],
+        )
+        for retrieval in retrieval_results
+        for chunk in retrieval.get("chunks", [])
+        if chunk.get("crag_grade") == "CORRECT" and chunk.get("doc_status") == "ACTIVE"
+    ]
+
     # What was checked, and what failed — shown to the reviewer and kept in the packet
     claims = verification_report.get("claims") or []
     unsupported = verification_report.get("unsupported_claims") or []
@@ -637,6 +664,7 @@ async def finalize_node(state: WorkflowState) -> dict:
         po_number=po_number,
         degraded_tools=degraded_tools,
         failed_tools=failed_tools,
+        policy_citations=citations,
         verification=verification,
         rationale=" ".join(f"{c}." for c in claims) or None,
         ers=ers,

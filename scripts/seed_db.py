@@ -22,12 +22,15 @@ Usage:
 """
 
 import asyncio
+import csv
 import os
 import selectors
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+
+VENDORS_CSV = Path(__file__).parent.parent / "data" / "policies" / "preferred_vendors.csv"
 
 
 async def seed(database_url: str, users: list[tuple[str, str, str]] | None = None) -> None:
@@ -46,36 +49,17 @@ async def seed(database_url: str, users: list[tuple[str, str, str]] | None = Non
         # ------------------------------------------------------------------
         # Vendors
         # ------------------------------------------------------------------
-        vendors = [
-            # Scenario 1: CDW Corp — PREFERRED, Tier-0 eligible (max_auto >= purchase)
-            (
-                "CDW-001", "CDW Corp", "PREFERRED", "LOW",
-                True, True, 5000.00, "procurement@cdw.com",
-            ),
-            # Scenario 2: EuroMetric — APPROVED, handles PII data, DPA on file
-            (
-                "EURO-001", "EuroMetric Software GmbH", "APPROVED", "MEDIUM",
-                True, True, None, "sales@eurometric.de",
-            ),
-            # Additional preferred vendors for general tests
-            (
-                "DELL-001", "Dell Technologies", "PREFERRED", "LOW",
-                True, True, 10000.00, "procurement@dell.com",
-            ),
-            (
-                "MSFT-001", "Microsoft Corporation", "PREFERRED", "LOW",
-                True, True, 50000.00, "enterprise@microsoft.com",
-            ),
-            (
-                "AWS-001", "Amazon Web Services", "APPROVED", "LOW",
-                True, True, 25000.00, "aws-billing@amazon.com",
-            ),
-            # Blacklisted — for negative test cases
-            (
-                "SHADOW-001", "ShadowTech Industries", "BLACKLISTED", "HIGH",
-                False, False, None, None,
-            ),
-        ]
+        # The vendor registry is loaded from the policy file, so the database and the
+        # document the agent retrieves can never disagree.
+        with VENDORS_CSV.open(encoding="utf-8", newline="") as f:
+            vendors = [
+                (
+                    row["vendor_id"], row["name"], row["status"], row["risk_level"],
+                    row["soc2_verified"] == "true", row["dpa_on_file"] == "true",
+                    row["max_auto_usd"], row["contact_email"] or None,
+                )
+                for row in csv.DictReader(f)
+            ]
 
         async with conn.cursor() as cur:
             await cur.executemany(

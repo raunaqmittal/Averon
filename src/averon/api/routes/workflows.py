@@ -53,6 +53,15 @@ async def submit_workflow(
     Send an Idempotency-Key header to make retries safe: a repeated key returns the
     original workflow instead of starting a second one. Keys are per user.
     """
+    # Rate limit per user — protects the shared free-tier LLM quota
+    last_hour, last_day = await store.count_recent_runs(user.id)
+    if last_hour >= settings.max_workflows_per_hour or last_day >= settings.max_workflows_per_day:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit reached ({settings.max_workflows_per_hour} requests per hour, "
+                   f"{settings.max_workflows_per_day} per day). Try again later.",
+        )
+
     workflow_id = str(uuid.uuid4())
     key = f"{user.id}:{idempotency_key}" if idempotency_key else workflow_id
 

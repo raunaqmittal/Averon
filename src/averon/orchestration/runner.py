@@ -40,6 +40,7 @@ async def run_workflow(graph, workflow_id: str, request_text: str, department: s
         "user_id": None,
         "raw_request": request_text,
         "department": department,
+        "injection_screen": None,
         "extracted_request": None,
         "execution_plan": None,
         "plan_fallback_reason": None,

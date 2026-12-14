@@ -21,6 +21,7 @@ class WorkflowState(TypedDict):
     # Raw input
     raw_request: str
     department: str | None
+    injection_screen: str | None   # "CLEAN" | "FLAGGED" | "UNSCREENED" (prompt-injection guard)
 
     # Extraction — ExtractedRequest serialized to dict
     extracted_request: dict | None

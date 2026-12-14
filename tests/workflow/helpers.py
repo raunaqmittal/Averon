@@ -71,7 +71,8 @@ READ_PATH = ["intake_node", "planner_node", "retrieval_node", "executor_node",
              "verification_node", "risk_node"]
 
 
-async def start(graph, workflow_id: str | None = None):  # noqa: ANN001
+async def start(graph, workflow_id: str | None = None,  # noqa: ANN001
+                request_text: str = "synthetic test request"):
     """
     Submit and run a new workflow exactly as the API does: create the workflow_runs
     row, run the graph until it stops (END or approval pause), record the outcome.
@@ -81,8 +82,8 @@ async def start(graph, workflow_id: str | None = None):  # noqa: ANN001
     from averon.orchestration.runner import run_workflow
 
     workflow_id = workflow_id or str(uuid.uuid4())
-    await store.create_run(workflow_id, "synthetic test request", idempotency_key=workflow_id)
-    await run_workflow(graph, workflow_id, "synthetic test request", None)
+    await store.create_run(workflow_id, request_text, idempotency_key=workflow_id)
+    await run_workflow(graph, workflow_id, request_text, None)
     return await graph.aget_state({"configurable": {"thread_id": workflow_id}})
 
 

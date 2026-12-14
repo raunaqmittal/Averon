@@ -1,16 +1,14 @@
 """
-Corrective RAG (CRAG) grader + temporal conflict detector.
+Corrective RAG (CRAG) grader + policy-conflict rule.
 
-For each retrieved chunk:
-  - CORRECT   → relevant, use it for generation
-  - AMBIGUOUS → partially relevant, may trigger query rewrite
-  - INCORRECT → irrelevant, discard
+Grading — ONE LLM call (tier_fast, through LLMGateway) grades all retrieved chunks:
+  - CORRECT   → relevant, used as evidence
+  - AMBIGUOUS → partially relevant (also the grade when the LLM gives no usable answer)
+  - INCORRECT → irrelevant, discarded
 
-Also detects temporal conflicts: when an ACTIVE and SUPERSEDED policy
-document both contain contradictory threshold values for the same topic.
-
-The grader calls the LLM (tier_fast) through LLMGateway to grade each chunk.
-Temporal conflict detection is done with simple regex — no LLM needed.
+Policy conflict — pure Python, no LLM: a request that cites a policy version or a dollar
+threshold found ONLY in superseded policy (e.g. "v1.8", "$3,500") is relying on rules
+that no longer apply.
 """
 
 import re
@@ -18,29 +16,62 @@ import re
 from averon.llm.gateway import LLMGateway
 from averon.schemas.evidence import CRAGGrade, EvidenceChunk, RetrievalResult
 
-# Regex to find dollar threshold patterns like "$500", "$3,500", "$5,000"
-DOLLAR_PATTERN = re.compile(r"\$[\d,]+")
-
-
 GRADER_PROMPT = """\
-You are a document relevance grader. Given a user query and a document chunk,
-classify the chunk as:
+You are a document relevance grader. Given a user query and numbered document chunks,
+classify EACH chunk as:
 - CORRECT   → The chunk directly answers or is clearly relevant to the query.
 - AMBIGUOUS → The chunk is tangentially related but not a direct answer.
 - INCORRECT → The chunk is unrelated to the query.
 
-Respond with exactly one word: CORRECT, AMBIGUOUS, or INCORRECT.
+Respond with exactly one line per chunk, in this format:
+<chunk_number>: <GRADE>
 
 Query: {query}
 
-Chunk:
-{content}
+Chunks:
+{chunks}
+"""
 
-Grade:"""
+# INCORRECT is listed first so it is not matched as "CORRECT"
+_GRADE = re.compile(r"\s*\[?(\d+)\]?\s*[:.)\-]\s*(INCORRECT|AMBIGUOUS|CORRECT)", re.IGNORECASE)
+
+# A dollar amount ("$3,500", "$3500") or a policy version ("v1.8")
+_POLICY_TERM = re.compile(r"\$\s?(\d[\d,]*)(\.\d+)?|\b(v\d+\.\d+)\b", re.IGNORECASE)
+
+
+def cited_policy_terms(text: str) -> list[str]:
+    """Policy versions and dollar amounts written in a request, in a standard form."""
+    terms: list[str] = []
+    for whole, cents, version in _POLICY_TERM.findall(text):
+        if version:
+            term = version.lower()
+        else:
+            term = f"${int(whole.replace(',', '')):,}{cents}"   # "$3500" → "$3,500"
+        if term not in terms:
+            terms.append(term)
+    return terms
+
+
+def find_policy_conflict(mentions: dict[str, set[str]]) -> str | None:
+    """
+    mentions: term → statuses of the policy documents it belongs to
+              (from HybridSearchStore.statuses_mentioning).
+    Returns a message if any term exists only in superseded policy, else None.
+    """
+    stale = sorted(
+        term for term, statuses in mentions.items()
+        if "SUPERSEDED" in statuses and "ACTIVE" not in statuses
+    )
+    if not stale:
+        return None
+    return (
+        f"Request cites {', '.join(stale)}, found only in superseded policy. "
+        "The active policy applies instead."
+    )
 
 
 class CRAGGrader:
-    """Grades retrieved chunks and detects temporal policy conflicts."""
+    """Grades retrieved chunks for relevance with a single LLM call."""
 
     def __init__(self, gateway: LLMGateway, settings) -> None:  # noqa: ANN001
         self._gw = gateway
@@ -50,87 +81,33 @@ class CRAGGrader:
         self, query: str, chunks: list[EvidenceChunk]
     ) -> tuple[RetrievalResult, int]:
         """
-        Grade all chunks for relevance, then check for temporal conflicts.
-        Returns (RetrievalResult, tokens_used).
-
-        Args:
-            query: The original user query or retrieval query.
-            chunks: Retrieved chunks from hybrid search.
-
-        Returns:
-            RetrievalResult with grades and any conflict information.
+        Grade all chunks in one call. Returns (RetrievalResult, tokens_used).
+        If the LLM fails or skips a chunk, that chunk is AMBIGUOUS (never CORRECT).
         """
-        graded = []
+        for chunk in chunks:
+            chunk.crag_grade = CRAGGrade.AMBIGUOUS
         tokens = 0
-        for chunk in chunks:
-            chunk.crag_grade, used = await self._grade_chunk(query, chunk.content)
-            tokens += used
-            graded.append(chunk)
 
-        conflict, detail = self._detect_temporal_conflict(graded)
+        if chunks:
+            listing = "\n\n".join(f"[{i + 1}] {c.content[:1500]}" for i, c in enumerate(chunks))
+            prompt = GRADER_PROMPT.format(query=query, chunks=listing)
+            try:
+                answer, prompt_tokens, completion_tokens = await self._gw.complete(
+                    model=self.settings.llm_tier_fast,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                tokens = prompt_tokens + completion_tokens
+                for line in str(answer).splitlines():
+                    match = _GRADE.match(line)
+                    if match and 1 <= int(match.group(1)) <= len(chunks):
+                        chunks[int(match.group(1)) - 1].crag_grade = CRAGGrade(
+                            match.group(2).upper()
+                        )
+            except Exception:  # noqa: S110
+                pass   # LLM unavailable → every chunk stays AMBIGUOUS (conservative)
 
-        top_grade = self._top_grade(graded)
-
-        result = RetrievalResult(
-            query=query,
-            chunks=graded,
-            top_grade=top_grade,
-            policy_conflict_detected=conflict,
-            conflict_detail=detail,
-        )
+        result = RetrievalResult(query=query, chunks=chunks, top_grade=self._top_grade(chunks))
         return result, tokens
-
-    async def _grade_chunk(self, query: str, content: str) -> tuple[CRAGGrade, int]:
-        """Ask the LLM to grade a single chunk. Returns (grade, tokens_used)."""
-        prompt = GRADER_PROMPT.format(query=query, content=content[:1500])
-
-        try:
-            answer, prompt_tokens, completion_tokens = await self._gw.complete(
-                model=self.settings.llm_tier_fast,
-                messages=[{"role": "user", "content": prompt}],
-            )
-        except Exception:
-            # If LLM fails, default to AMBIGUOUS (conservative)
-            return CRAGGrade.AMBIGUOUS, 0
-
-        words = str(answer).strip().upper().split()
-        grade = words[0].strip(".:") if words else ""
-        if grade in ("CORRECT", "AMBIGUOUS", "INCORRECT"):
-            return CRAGGrade(grade), prompt_tokens + completion_tokens
-        return CRAGGrade.AMBIGUOUS, prompt_tokens + completion_tokens
-
-    def _detect_temporal_conflict(
-        self, chunks: list[EvidenceChunk]
-    ) -> tuple[bool, str | None]:
-        """
-        Check if ACTIVE and SUPERSEDED chunks contain different dollar thresholds.
-        This catches the v1.8 ($3,500) vs v2.1 ($5,000) conflict in demo scenario 3.
-
-        Returns: (conflict_found, conflict_detail_message)
-        """
-        active_amounts: set[str] = set()
-        superseded_amounts: set[str] = set()
-
-        for chunk in chunks:
-            amounts = set(DOLLAR_PATTERN.findall(chunk.content))
-            if chunk.doc_status == "ACTIVE":
-                active_amounts.update(amounts)
-            elif chunk.doc_status == "SUPERSEDED":
-                superseded_amounts.update(amounts)
-
-        conflict_only_in_superseded = superseded_amounts - active_amounts
-
-        # If the superseded doc has thresholds not in the active doc, flag it
-        if conflict_only_in_superseded and superseded_amounts:
-            detail = (
-                f"Temporal conflict detected: superseded policy contains thresholds "
-                f"{sorted(conflict_only_in_superseded)} not present in active policy "
-                f"(active thresholds: {sorted(active_amounts)}). "
-                f"Use ACTIVE policy thresholds only."
-            )
-            return True, detail
-
-        return False, None
 
     def _top_grade(self, chunks: list[EvidenceChunk]) -> CRAGGrade | None:
         """Return the best grade found across all chunks."""
