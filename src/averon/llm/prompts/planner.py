@@ -24,6 +24,8 @@ RULES:
 5. compute_total MUST depend on get_fx_rate (if multi-currency) AND check_budget.
 6. create_purchase_order MUST be MUTATING and depend on all verification steps.
 7. Only include tools that exist in the provided tool catalog.
+8. Every plan MUST include lookup_vendor, check_budget, compute_total and create_purchase_order.
+9. Leave "args" empty ({}). The system fills in tool arguments itself.
 
 Return your response as valid JSON matching the ExecutionPlan schema.
 """

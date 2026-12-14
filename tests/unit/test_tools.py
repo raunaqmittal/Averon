@@ -108,71 +108,10 @@ async def test_check_budget_available_usd():
     assert budget.available_usd == 28000.00
 
 
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_create_purchase_order_new():
-    """create_purchase_order inserts a new PO and returns a PO number."""
-    from averon.tools.erp_db import ERPDatabaseTools
-
-    mock_cur = AsyncMock()
-    # First fetchone: idempotency check → None (no existing PO)
-    # Second fetchone: COUNT(*)+1 → seq=1
-    mock_cur.fetchone = AsyncMock(side_effect=[None, (1,)])
-    mock_cur.__aenter__ = AsyncMock(return_value=mock_cur)
-    mock_cur.__aexit__ = AsyncMock(return_value=False)
-
-    mock_conn = MagicMock()
-    mock_conn.cursor = MagicMock(return_value=mock_cur)
-    mock_conn.commit = AsyncMock()
-    mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
-    mock_conn.__aexit__ = AsyncMock(return_value=False)
-
-    with patch("averon.tools.erp_db.get_connection", return_value=mock_conn):
-        tools = ERPDatabaseTools()
-        po = await tools.create_purchase_order(
-            vendor_id="CDW-001",
-            cost_center="IT-HARDWARE",
-            amount_usd=380.00,
-            idempotency_key="idem-abc-123",
-            workflow_id="wf-001",
-        )
-
-    import datetime
-    assert po.startswith(f"PO-{datetime.date.today().year}-")
-    mock_conn.commit.assert_called_once()
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_create_purchase_order_idempotent():
-    """Duplicate idempotency_key returns existing PO without inserting again."""
-    from averon.tools.erp_db import ERPDatabaseTools
-
-    mock_cur = AsyncMock()
-    # Idempotency check returns existing PO
-    mock_cur.fetchone = AsyncMock(return_value=("PO-2026-0001",))
-    mock_cur.__aenter__ = AsyncMock(return_value=mock_cur)
-    mock_cur.__aexit__ = AsyncMock(return_value=False)
-
-    mock_conn = MagicMock()
-    mock_conn.cursor = MagicMock(return_value=mock_cur)
-    mock_conn.commit = AsyncMock()
-    mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
-    mock_conn.__aexit__ = AsyncMock(return_value=False)
-
-    with patch("averon.tools.erp_db.get_connection", return_value=mock_conn):
-        tools = ERPDatabaseTools()
-        po = await tools.create_purchase_order(
-            vendor_id="CDW-001",
-            cost_center="IT-HARDWARE",
-            amount_usd=380.00,
-            idempotency_key="idem-abc-123",
-            workflow_id="wf-001",
-        )
-
-    assert po == "PO-2026-0001"
-    # commit must NOT have been called (no new row inserted)
-    mock_conn.commit.assert_not_called()
+# create_purchase_order is tested against a real Postgres in
+# tests/integration/test_purchase_orders.py. The two tests that used to live here
+# scripted a mock cursor for the old "SELECT, COUNT(*)+1, INSERT" sequence; that
+# sequence was replaced by one atomic INSERT ... ON CONFLICT (roadmap Step 5).
 
 
 # ---------------------------------------------------------------------------

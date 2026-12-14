@@ -9,6 +9,7 @@ Tier 2 (finance/admin):   anything else (high value, PII, bad vendor, conflict)
 """
 
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from averon.schemas.approval import RiskTier
 
@@ -25,7 +26,7 @@ class RiskEngine:
 
     def classify(
         self,
-        total_usd: float,
+        total_usd: Decimal | float,
         vendor_status: str,
         handles_pii: bool,
         budget_sufficient: bool,

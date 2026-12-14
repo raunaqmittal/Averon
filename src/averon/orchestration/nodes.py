@@ -5,10 +5,12 @@ Each node does one job, updates WorkflowState, and returns only the keys it chan
 Business logic lives in domain modules (planner, retrieval, tools, risk_engine, verification).
 
 Flow:
-  intake_node → planner_node → executor_node → retrieval_node → verification_node → risk_node
-  risk_node → finalize_node (Tier 0 auto-approve)
-            → interrupt()   (Tier 1/2, waits for human)
-  On resume: post_approval_node → finalize_node
+  intake_node → finalize_node                    (mandatory fields missing → ask the requester)
+  intake_node → planner_node → retrieval_node → executor_node → verification_node → risk_node
+  risk_node → post_approval_node                 (Tier 0: auto-approved)
+            → approval_gate_node → interrupt()   (Tier 1/2: waits for a human)
+  On resume: approved → post_approval_node → finalize_node
+             rejected → finalize_node
 
 RULE: post_approval_node is the ONLY node that runs mutating tools.
 """
@@ -16,34 +18,73 @@ RULE: post_approval_node is the ONLY node that runs mutating tools.
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from datetime import datetime
+from decimal import Decimal
+
+from langgraph.types import interrupt
 
 from averon.approval.risk_engine import RiskEngine
 from averon.config import get_settings
-from averon.db.pool import get_connection
-from averon.llm.gateway import LLMGateway
+from averon.llm.gateway import GatewayError, LLMGateway
 from averon.orchestration.state import WorkflowState
-from averon.planner.dag_planner import DAGPlanner
+from averon.planner.dag_planner import DAGPlanner, PlannerError
 from averon.planner.extractor import IntentExtractor
 from averon.retrieval.crag import CRAGGrader
-from averon.retrieval.embedder import GeminiEmbeddingProvider
+from averon.retrieval.embedder import EmbeddingProvider, GeminiEmbeddingProvider
 from averon.retrieval.store import HybridSearchStore
+from averon.schemas.approval import RiskTier
 from averon.schemas.decision import ProcurementDecisionPacket, WorkflowStatus
-from averon.schemas.request import WorkflowRequest
-from averon.tools.registry import ToolRegistry
+from averon.schemas.plan import ExecutionPlan, PlanStep
+from averon.schemas.request import ExtractedRequest, WorkflowRequest
+from averon.tools.registry import ToolRegistry, bind_args, is_mutating
 from averon.verification.deterministic import DeterministicVerifier
 from averon.verification.grounding import GroundingVerifier
 from averon.verification.reliability_score import calculate_ers
 
+logger = logging.getLogger(__name__)
+
 _settings = get_settings()
-_gateway = LLMGateway()
+_gateway = LLMGateway()   # every LLM call in the graph goes through this one object
 _registry = ToolRegistry()
 _extractor = IntentExtractor(_gateway, _settings)
 _planner = DAGPlanner(_gateway, _registry, _settings)
 _risk_engine = RiskEngine()
 _det_verifier = DeterministicVerifier()
 _grounding_verifier = GroundingVerifier(_gateway, _settings)
+_store = HybridSearchStore()
+_crag = CRAGGrader(_gateway, _settings)
+_embedder: EmbeddingProvider | None = None   # created on first use (needs GEMINI_API_KEY)
+
+
+def _get_embedder() -> EmbeddingProvider:
+    global _embedder
+    if _embedder is None:
+        _embedder = GeminiEmbeddingProvider(api_key=_settings.gemini_api_key)
+    return _embedder
+
+
+def _done_tools(state: WorkflowState) -> dict:
+    """tool_name → data, for every plan step that succeeded and returned data."""
+    plan = state.get("execution_plan") or {}
+    results = state.get("tool_results") or {}
+    done = {}
+    for step in plan.get("steps", []):
+        result = results.get(step["step_id"]) or {}
+        if result.get("ok") and result.get("data") is not None:
+            done[step["tool_name"]] = result["data"]
+    return done
+
+
+async def _run_step(step: PlanStep, extracted: dict, done: dict, workflow_id: str) -> dict:
+    """Run one tool. Arguments are built in code (bind_args), never taken from the LLM."""
+    try:
+        args = bind_args(step.tool_name, extracted, done, workflow_id)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "degraded": False}
+    result = await _registry.call(step.tool_name, args, workflow_id)
+    return {**result, "args": args}   # keep what was actually sent, for the audit trail
 
 
 # ---------------------------------------------------------------------------
@@ -68,13 +109,22 @@ async def intake_node(state: WorkflowState) -> dict:
 # ---------------------------------------------------------------------------
 
 async def planner_node(state: WorkflowState) -> dict:
-    """Build the execution DAG from the extracted request."""
-    from averon.schemas.request import ExtractedRequest
-
+    """
+    Build the execution DAG from the extracted request.
+    If the LLM fails or its plan is invalid/incomplete, use the fixed default plan.
+    """
     extracted = ExtractedRequest.model_validate(state["extracted_request"])
-    plan, tokens = await _planner.plan(extracted)
+    tokens, fallback_reason = 0, None
+    try:
+        plan, tokens = await _planner.plan(extracted)
+        _planner.check_complete(plan, extracted)
+    except (PlannerError, GatewayError) as exc:
+        logger.warning("LLM plan rejected, using default plan", extra={"reason": str(exc)})
+        plan, fallback_reason = _planner.default_plan(extracted), str(exc)
+
     return {
         "execution_plan": plan.model_dump(mode="json"),
+        "plan_fallback_reason": fallback_reason,
         "total_tokens": state.get("total_tokens", 0) + tokens,
     }
 
@@ -92,17 +142,20 @@ async def retrieval_node(state: WorkflowState) -> dict:
         f"procurement policy"
     ).strip()
 
-    async with get_connection() as conn:
-        embedder = GeminiEmbeddingProvider(_settings)
-        store = HybridSearchStore(conn, embedder)
-        chunks = await store.hybrid_search(query, top_k=5)
-
-    grader = CRAGGrader(_settings)
-    result = await grader.grade(query, chunks)
+    try:
+        [embedding] = await _get_embedder().embed([query])
+        chunks = await _store.hybrid_search(query, embedding, top_k=5)
+        result, tokens = await _crag.grade(query, chunks)
+    except Exception as exc:
+        # Retrieval is evidence, not a tool the workflow can't live without:
+        # keep going, but record the failure so risk_node blocks auto-approval.
+        logger.error("Policy retrieval failed", extra={"error": str(exc)})
+        return {"retrieval_results": [], "retrieval_error": type(exc).__name__}
 
     return {
         "retrieval_results": [result.model_dump(mode="json")],
         "policy_conflict_detected": result.policy_conflict_detected,
+        "total_tokens": state.get("total_tokens", 0) + tokens,
     }
 
 
@@ -112,46 +165,40 @@ async def retrieval_node(state: WorkflowState) -> dict:
 
 async def executor_node(state: WorkflowState) -> dict:
     """
-    Dispatch READ_ONLY plan steps via ToolRegistry.
-    Independent steps run concurrently with asyncio.gather.
+    Run the READ_ONLY plan steps via ToolRegistry.
+    Steps whose dependencies are done run together with asyncio.gather.
     """
-    from averon.schemas.plan import ExecutionPlan, RiskTier
-
     plan = ExecutionPlan.model_validate(state["execution_plan"])
+    extracted = state.get("extracted_request") or {}
     tool_results: dict = dict(state.get("tool_results") or {})
 
-    # Separate into waves: steps with no unmet deps run first (concurrent),
-    # then each subsequent wave that depends on the previous.
-    remaining = [s for s in plan.steps if s.risk_tier == RiskTier.READ_ONLY]
+    # Mutating tools are skipped here no matter how the plan labels them (Rule 6)
+    remaining = [s for s in plan.steps if not is_mutating(s.tool_name)]
 
-    for _ in range(len(remaining) + 1):
-        # Find steps whose deps are all done
-        ready = [
-            s for s in remaining
-            if all(dep in tool_results for dep in s.depends_on)
-        ]
+    while remaining:
+        ready = [s for s in remaining if all(dep in tool_results for dep in s.depends_on)]
         if not ready:
-            break
+            break   # unmet or circular dependencies — leave those steps un-run
 
-        # Run all ready steps concurrently
-        async def _run(step):  # noqa: ANN001
-            result = await _registry.call(step.tool_name, **step.args)
-            return step.step_id, result
+        done = _done_tools({**state, "tool_results": tool_results})
+        results = await asyncio.gather(
+            *[_run_step(s, extracted, done, state["workflow_id"]) for s in ready]
+        )
+        for step, result in zip(ready, results, strict=True):
+            tool_results[step.step_id] = result
 
-        results = await asyncio.gather(*[_run(s) for s in ready], return_exceptions=True)
+        remaining = [s for s in remaining if s not in ready]
 
-        for step, outcome in zip(ready, results, strict=False):
-            if isinstance(outcome, Exception):
-                tool_results[step.step_id] = {"ok": False, "error": str(outcome), "degraded": False}
-            else:
-                step_id, res = outcome
-                tool_results[step_id] = res
+    # The one total used everywhere (risk, verification, packet, PO)
+    done = _done_tools({**state, "tool_results": tool_results})
+    total = done.get("compute_total", {}).get("grand_total_usd")
+    is_usd = (extracted.get("currency") or "").upper() == "USD"
 
-        # Remove completed steps
-        done_ids = {s.step_id for s in ready}
-        remaining = [s for s in remaining if s.step_id not in done_ids]
-
-    return {"tool_results": tool_results}
+    return {
+        "tool_results": tool_results,
+        "total_usd": None if total is None else str(Decimal(str(total)).quantize(Decimal("0.01"))),
+        "fx_rate": 1.0 if is_usd else done.get("get_fx_rate", {}).get("rate"),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +214,11 @@ async def verification_node(state: WorkflowState) -> dict:
     tool_results = state.get("tool_results") or {}
 
     # 1. Deterministic checks (no LLM)
-    det_result = _det_verifier.run(extracted=extracted, tool_results=tool_results)
+    det_result = _det_verifier.run(
+        extracted=extracted,
+        tool_results=tool_results,
+        fx_rate=state.get("fx_rate") or 1.0,
+    )
 
     # 2. Cross-family grounding — build a brief recommendation summary to verify
     # We use retrieval context as the policy evidence
@@ -181,12 +232,10 @@ async def verification_node(state: WorkflowState) -> dict:
 
     # Build a summary of the key claims to verify
     vendor = extracted.get("vendor_name", "unknown vendor")
-    qty = extracted.get("quantity", 0)
-    price = extracted.get("unit_price", 0)
     cost_center = extracted.get("cost_center", "unknown")
     summary = (
         f"Vendor {vendor} is approved for procurement. "
-        f"Total cost {float(qty)*float(price):.2f} USD is within budget. "
+        f"Total cost {state.get('total_usd') or 'unknown'} USD is within budget. "
         f"Cost center {cost_center} has sufficient funds. "
         f"This purchase complies with the active procurement policy."
     )
@@ -218,92 +267,115 @@ async def risk_node(state: WorkflowState) -> dict:
     """
     Classify risk tier from verified tool results.
     Uses RiskEngine (pure Python rules — no LLM).
-    Hard-blocks Tier 0 auto-approve when deterministic checks fail (s_det = 0).
+    Anything that could not be verified goes to a human — never auto-approved.
     """
     extracted = state.get("extracted_request") or {}
-    tool_results = state.get("tool_results") or {}
     verification_report = state.get("verification_report") or {}
+    done = _done_tools(state)
 
-    # Pull vendor status from lookup_vendor result
-    vendor_result = next(
-        (v for v in tool_results.values() if v.get("ok") and "status" in (v.get("data") or {})),
-        None,
-    )
-    vendor_status = (vendor_result or {}).get("data", {}).get("status", "UNKNOWN")
-
-    # Pull budget info from check_budget result
-    budget_result = next(
-        (
-            v for v in tool_results.values()
-            if v.get("ok") and "available_usd" in (v.get("data") or {})
-        ),
-        None,
-    )
-    available_usd = (budget_result or {}).get("data", {}).get("available_usd", 0.0)
-
-    qty = extracted.get("quantity") or 0
-    price = extracted.get("unit_price") or 0
-    total_usd = float(qty) * float(price)
+    vendor_status = done.get("lookup_vendor", {}).get("status", "UNKNOWN")
+    available = Decimal(str(done.get("check_budget", {}).get("available_usd", 0)))
+    total_text = state.get("total_usd")
+    total = Decimal(total_text) if total_text else None
 
     assessment = _risk_engine.classify(
-        total_usd=total_usd,
+        total_usd=total if total is not None else Decimal(0),
         vendor_status=vendor_status,
         handles_pii=extracted.get("handles_pii", False),
-        budget_sufficient=available_usd >= total_usd,
+        budget_sufficient=total is not None and available >= total,
         policy_conflict_detected=state.get("policy_conflict_detected", False),
         tier_0_max=_settings.tier_0_max_usd,
         tier_1_max=_settings.tier_1_max_usd,
     )
+    tier, reasons = assessment.tier, list(assessment.reasons)
 
-    reasons = list(assessment.reasons)
+    # No trustworthy total (missing price, FX rate unavailable, ...) → finance review
+    if total is None:
+        tier = RiskTier.TIER_2
+        reasons.append("Total could not be computed — human review required")
 
-    # Hard-block: if deterministic checks failed, force at least Tier 1
-    det_ok = verification_report.get("det_all_pass", True)
-    if not det_ok and assessment.tier.value == "TIER_0":
-        from averon.schemas.approval import RiskTier
-        assessment = type(assessment)(
-            tier=RiskTier.TIER_1,
-            reasons=reasons + ["Deterministic math/schema check failed — Tier 0 blocked"],
-            required_role="MANAGER",
-        )
+    # Hard-blocks: these never allow Tier 0 auto-approval
+    blocks = []
+    if not verification_report.get("det_all_pass", True):
+        blocks.append("Deterministic math/schema check failed — Tier 0 blocked")
+    if state.get("retrieval_error"):
+        blocks.append("Policy retrieval failed — Tier 0 blocked")
+    if blocks and tier == RiskTier.TIER_0:
+        tier = RiskTier.TIER_1
 
     return {
-        "risk_tier": assessment.tier.value,
-        "risk_reasons": assessment.reasons,
+        "risk_tier": tier.value,
+        "risk_reasons": reasons + blocks,
     }
 
 
 # ---------------------------------------------------------------------------
-# 6. post_approval_node — ONLY node that runs mutating tools
+# 7. approval_gate_node — human-in-the-loop pause (NO side effects)
+# ---------------------------------------------------------------------------
+
+async def approval_gate_node(state: WorkflowState) -> dict:
+    """
+    Pause the workflow until a human decides (Tier 1/2 only).
+
+    interrupt() saves the state and stops the graph. On resume LangGraph runs this
+    node again from the top and interrupt() returns the reviewer's decision — so this
+    node must never call a tool or write to the DB (Rule 6).
+    """
+    answer = interrupt({
+        "risk_tier": state.get("risk_tier"),
+        "risk_reasons": state.get("risk_reasons") or [],
+        "total_usd": state.get("total_usd"),
+    })
+
+    if answer.get("decision") not in ("APPROVED", "EDITED", "REJECTED"):
+        raise ValueError(f"Invalid approval decision: {answer.get('decision')!r}")
+
+    return {
+        "approval_decision": answer["decision"],
+        "reviewer_note": answer.get("reviewer_note"),
+        "edited_args": answer.get("edited_args"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 8. post_approval_node — ONLY node that runs mutating tools
 # ---------------------------------------------------------------------------
 
 async def post_approval_node(state: WorkflowState) -> dict:
     """
-    Runs ONLY after the human approves via interrupt() resume.
     Executes create_purchase_order (the sole MUTATING tool).
+    Reached directly for Tier 0, or after a human approves at approval_gate_node.
     """
-    from averon.schemas.plan import ExecutionPlan, RiskTier
-
     decision = state.get("approval_decision")
     if decision == "REJECTED":
         return {"terminal_status": WorkflowStatus.REJECTED}
 
+    # Second line of defence: the graph should never route here without approval,
+    # but if it ever does, do nothing rather than create a purchase order.
+    approved = state.get("risk_tier") == "TIER_0" or decision in ("APPROVED", "EDITED")
+    if not approved:
+        logger.error("post_approval_node reached without approval — no tools run")
+        return {}
+
     plan = ExecutionPlan.model_validate(state["execution_plan"])
+    extracted = state.get("extracted_request") or {}
     tool_results: dict = dict(state.get("tool_results") or {})
-    edited_args: dict = state.get("edited_args") or {}
+    done = _done_tools(state)
 
-    mutating_steps = [s for s in plan.steps if s.risk_tier == RiskTier.MUTATING]
-
-    for step in mutating_steps:
-        args = {**step.args, **edited_args}  # Reviewer edits override defaults
-        result = await _registry.call(step.tool_name, **args)
-        tool_results[step.step_id] = result
+    # PO arguments come from verified tool results (bind_args), not from the LLM plan.
+    # NOTE: reviewer edits (edited_args) are not applied yet — a quantity edit must
+    # recompute the total and re-check budget, which is done in roadmap Step 6.
+    for step in plan.steps:
+        if is_mutating(step.tool_name):
+            tool_results[step.step_id] = await _run_step(
+                step, extracted, done, state["workflow_id"]
+            )
 
     return {"tool_results": tool_results}
 
 
 # ---------------------------------------------------------------------------
-# 7. finalize_node — assemble ProcurementDecisionPacket
+# 9. finalize_node — assemble ProcurementDecisionPacket
 # ---------------------------------------------------------------------------
 
 async def finalize_node(state: WorkflowState) -> dict:
@@ -312,6 +384,28 @@ async def finalize_node(state: WorkflowState) -> dict:
     tool_results = state.get("tool_results") or {}
     extracted = state.get("extracted_request") or {}
     verification_report = state.get("verification_report") or {}
+
+    # Clarification exit: mandatory fields are missing, so nothing was planned or run.
+    if extracted.get("missing_fields"):
+        packet = ProcurementDecisionPacket(
+            workflow_id=uuid.UUID(state["workflow_id"]),
+            thread_id=state["thread_id"],
+            status=WorkflowStatus.AWAITING_CLARIFICATION,
+            vendor_name=extracted.get("vendor_name"),
+            item_description=extracted.get("item_description"),
+            quantity=extracted.get("quantity"),
+            unit_price=extracted.get("unit_price"),
+            currency=extracted.get("currency"),
+            cost_center=extracted.get("cost_center"),
+            missing_fields=extracted["missing_fields"],
+            clarification_questions=extracted.get("clarification_questions") or [],
+            total_tokens=state.get("total_tokens"),
+            created_at=datetime.utcnow(),
+        )
+        return {
+            "final_packet": packet.model_dump(mode="json"),
+            "terminal_status": WorkflowStatus.AWAITING_CLARIFICATION.value,
+        }
 
     # Work out the PO number if one was created
     po_number = None
@@ -337,7 +431,7 @@ async def finalize_node(state: WorkflowState) -> dict:
         if c.get("crag_grade") == "CORRECT"
     )
     total_chunks = sum(len(rr.get("chunks", [])) for rr in retrieval_results)
-    crag_ratio = correct_chunks / total_chunks if total_chunks else 1.0
+    crag_ratio = correct_chunks / total_chunks if total_chunks else 0.0   # no evidence = 0
     policy_conflicts = 1 if state.get("policy_conflict_detected") else 0
 
     ers = calculate_ers(
@@ -354,13 +448,12 @@ async def finalize_node(state: WorkflowState) -> dict:
     risk_tier = state.get("risk_tier")
     if approval_decision == "REJECTED":
         status = WorkflowStatus.REJECTED
-    elif po_number or risk_tier == "TIER_0":
+    elif po_number:
         status = WorkflowStatus.COMPLETED
     else:
-        status = WorkflowStatus.FAILED
+        status = WorkflowStatus.FAILED   # approved, but no purchase order was created
 
-    qty = extracted.get("quantity") or 0
-    price = extracted.get("unit_price") or 0
+    total_usd = state.get("total_usd")
 
     packet = ProcurementDecisionPacket(
         workflow_id=uuid.UUID(state["workflow_id"]),
@@ -368,10 +461,10 @@ async def finalize_node(state: WorkflowState) -> dict:
         status=status,
         vendor_name=extracted.get("vendor_name"),
         item_description=extracted.get("item_description"),
-        quantity=qty,
-        unit_price=price,
+        quantity=extracted.get("quantity"),
+        unit_price=extracted.get("unit_price"),
         currency=extracted.get("currency"),
-        total_usd=float(qty) * float(price) if qty and price else None,
+        total_usd=float(total_usd) if total_usd else None,
         cost_center=extracted.get("cost_center"),
         handles_pii=extracted.get("handles_pii", False),
         risk_tier=state.get("risk_tier"),

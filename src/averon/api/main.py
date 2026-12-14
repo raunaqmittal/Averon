@@ -49,7 +49,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.graph, checkpoint_pool = await setup_checkpointer()
 
-    # 4. LangSmith tracing already activated via env vars — no SDK init needed.
+    # 4. Repair any workflow a crash/restart left marked as RUNNING
+    from averon.orchestration.runner import recover_runs  # noqa: PLC0415
+
+    await recover_runs(app.state.graph)
+
+    # 5. LangSmith tracing already activated via env vars — no SDK init needed.
     #    Set LANGSMITH_TRACING=true + LANGSMITH_API_KEY in .env to enable.
 
     logger.info("Averon API ready")

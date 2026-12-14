@@ -16,7 +16,9 @@ LangGraph workflow — never before interrupt() (Rule 6).
 
 import logging
 from dataclasses import dataclass
+from decimal import Decimal
 
+from averon.db.audit import write_audit
 from averon.db.pool import get_connection
 
 logger = logging.getLogger(__name__)
@@ -141,47 +143,50 @@ class ERPDatabaseTools:
         MUTATING — only call this from post_approval_node, after interrupt().
         Idempotent: if idempotency_key already exists, returns the existing PO number.
 
-        PO number format: PO-{YYYY}-{NNNN} (e.g. PO-2026-0001).
+        PO number format: PO-{YYYY}-{NNNN} (e.g. PO-2026-0891), numbered by a DB sequence.
+        The PO row and its PO_CREATED audit row are written in one transaction.
         """
-        async with get_connection() as conn, conn.cursor() as cur:
-            # Check idempotency first — return existing PO if already created
-            await cur.execute(
-                "SELECT po_number FROM purchase_orders WHERE idempotency_key = %s",
-                (idempotency_key,),
-            )
-            existing = await cur.fetchone()
-            if existing:
-                logger.info(
-                    "Idempotent PO: returning existing PO",
-                    extra={"po_number": existing[0], "idempotency_key": idempotency_key},
-                )
-                return existing[0]
-
-            # Generate sequential PO number: PO-YYYY-NNNN
+        async with get_connection() as conn, conn.transaction(), conn.cursor() as cur:
+            # One atomic statement: insert, unless this idempotency key already has a PO.
+            # The number comes from a sequence, so concurrent POs never share one.
             await cur.execute(
                 """
-                    SELECT COUNT(*) + 1
-                    FROM purchase_orders
-                    WHERE po_number LIKE %s
-                    """,
-                (f"PO-{__import__('datetime').date.today().year}-%",),
+                INSERT INTO purchase_orders
+                    (po_number, workflow_id, vendor_id, cost_center,
+                     amount_usd, idempotency_key, description, status)
+                VALUES (
+                    'PO-' || to_char(NOW(), 'YYYY') || '-'
+                          || lpad(nextval('po_number_seq')::text, 4, '0'),
+                    %s, %s, %s, %s, %s, %s, 'APPROVED'
+                )
+                ON CONFLICT (idempotency_key) DO NOTHING
+                RETURNING po_number
+                """,
+                (workflow_id or None, vendor_id, cost_center,
+                 Decimal(str(amount_usd)), idempotency_key, description),
             )
             row = await cur.fetchone()
-            seq = row[0] if row else 1
-            year = __import__("datetime").date.today().year
-            po_number = f"PO-{year}-{seq:04d}"
 
-            await cur.execute(
-                """
-                    INSERT INTO purchase_orders
-                        (po_number, workflow_id, vendor_id, cost_center,
-                         amount_usd, idempotency_key, description, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, 'APPROVED')
-                    """,
-                (po_number, workflow_id, vendor_id, cost_center,
-                 amount_usd, idempotency_key, description),
+            if row is None:
+                # Duplicate call (retry / resume): return the PO that already exists
+                await cur.execute(
+                    "SELECT po_number FROM purchase_orders WHERE idempotency_key = %s",
+                    (idempotency_key,),
+                )
+                existing = await cur.fetchone()
+                logger.info(
+                    "Idempotent PO: returning existing PO",
+                    extra={"po_number": existing[0], "idempotency_key": idempotency_key},  # type: ignore[index]
+                )
+                return existing[0]  # type: ignore[index]
+
+            po_number = row[0]
+            # Same transaction as the insert: a PO never exists without its audit row
+            await write_audit(
+                cur, workflow_id or None, "AGENT", "PO_CREATED",
+                {"po_number": po_number, "vendor_id": vendor_id, "cost_center": cost_center,
+                 "amount_usd": str(Decimal(str(amount_usd)))},
             )
-            await conn.commit()
 
         logger.info(
             "Purchase order created",

@@ -27,13 +27,19 @@ class WorkflowState(TypedDict):
 
     # Planning — ExecutionPlan serialized to dict
     execution_plan: dict | None
+    plan_fallback_reason: str | None   # set when the LLM plan was unusable → default plan used
 
     # Retrieval — list of RetrievalResult dicts
     retrieval_results: list[dict]
     policy_conflict_detected: bool
+    retrieval_error: str | None        # set when policy retrieval failed (blocks auto-approve)
 
     # Tool results — step_id → {"ok": bool, "data": ..., "degraded": bool}
     tool_results: dict[str, Any]
+
+    # Money — computed by the compute_total tool (Decimal math), never by the LLM
+    total_usd: str | None      # Decimal as text, e.g. "380.00". None = could not be computed
+    fx_rate: float | None      # rate used to convert to USD (1.0 for USD requests)
 
     # Verification — DeterministicResult + GroundingVerifier output (Phase 6)
     verification_report: dict | None   # serialized DeterministicResult + grounding fields

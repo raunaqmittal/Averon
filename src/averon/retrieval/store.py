@@ -231,6 +231,7 @@ class HybridSearchStore:
         """
         embedding_str = "[" + ",".join(str(v) for v in query_embedding) + "]"
 
+        sql_params: tuple
         if status_filter:
             sql = _SQL_WITH_STATUS
             # embedding, status (vector CTE), query_text x2, status (text CTE), top_k

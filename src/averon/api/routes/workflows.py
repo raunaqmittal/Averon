@@ -1,62 +1,26 @@
 """
-Workflow API routes — Phase 7.
+Workflow API routes.
 
-POST  /api/v1/workflows           Submit new procurement request → 202 + workflow_id
-GET   /api/v1/workflows/{id}      Full ProcurementDecisionPacket
+POST  /api/v1/workflows               Submit new procurement request → 202 + workflow_id
+GET   /api/v1/workflows/{id}          Full ProcurementDecisionPacket
 GET   /api/v1/workflows/{id}/status   Lightweight status check
+
+Status and results are read from the workflow_runs table (durable), not from memory.
 """
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException
 
 from averon.api.dependencies import AppSettings, Graph
-from averon.orchestration.state import WorkflowState
+from averon.db import workflow_store as store
+from averon.orchestration.runner import run_workflow
 from averon.schemas.request import WorkflowRequest
 
 router = APIRouter(prefix="/workflows", tags=["Workflows"])
 
-
-# ---------------------------------------------------------------------------
-# Background task: run the LangGraph workflow
-# ---------------------------------------------------------------------------
-
-async def _run_workflow(graph: Any, workflow_id: str, request: WorkflowRequest) -> None:
-    """Run the LangGraph graph in the background and persist the result."""
-    initial_state: WorkflowState = {
-        "workflow_id": workflow_id,
-        "thread_id": workflow_id,
-        "user_id": None,
-        "raw_request": request.request_text,
-        "department": request.department,
-        "extracted_request": None,
-        "execution_plan": None,
-        "retrieval_results": [],
-        "policy_conflict_detected": False,
-        "tool_results": {},
-        "verification_report": None,
-        "risk_tier": None,
-        "risk_reasons": [],
-        "approval_id": None,
-        "approval_decision": None,
-        "edited_args": None,
-        "reviewer_note": None,
-        "final_packet": None,
-        "terminal_status": None,
-        "total_tokens": 0,
-        "error": None,
-    }
-    import contextlib
-    config = {"configurable": {"thread_id": workflow_id}, "recursion_limit": 15}
-    with contextlib.suppress(Exception):
-        await graph.ainvoke(initial_state, config=config)
-
-
-# ---------------------------------------------------------------------------
-# Routes
-# ---------------------------------------------------------------------------
 
 @router.post("", status_code=202)
 async def submit_workflow(
@@ -64,13 +28,32 @@ async def submit_workflow(
     background_tasks: BackgroundTasks,
     settings: AppSettings,
     graph: Graph,
+    idempotency_key: Annotated[str | None, Header()] = None,
 ) -> dict:
     """
     Submit a new procurement request.
     Returns 202 Accepted with a workflow_id — poll GET /workflows/{id}/status.
+
+    Send an Idempotency-Key header to make retries safe: a repeated key returns the
+    original workflow instead of starting a second one.
     """
     workflow_id = str(uuid.uuid4())
-    background_tasks.add_task(_run_workflow, graph, workflow_id, request)
+
+    # The workflow_runs row is written BEFORE the graph starts: tool records,
+    # approval requests and purchase orders all reference it.
+    owner_id = await store.create_run(
+        workflow_id, request.request_text, idempotency_key or workflow_id
+    )
+    if owner_id != workflow_id:
+        return {
+            "workflow_id": owner_id,
+            "status": "DUPLICATE",
+            "message": "This Idempotency-Key was already used. Returning the original workflow.",
+        }
+
+    background_tasks.add_task(
+        run_workflow, graph, workflow_id, request.request_text, request.department
+    )
     return {
         "workflow_id": workflow_id,
         "status": "RUNNING",
@@ -80,59 +63,30 @@ async def submit_workflow(
 
 
 @router.get("/{workflow_id}/status")
-async def get_workflow_status(workflow_id: str, settings: AppSettings, graph: Graph) -> dict:
-    """
-    Lightweight status check — returns current terminal_status from graph state.
-    Frontend polls this every 2s while status is RUNNING.
-    """
-    config = {"configurable": {"thread_id": workflow_id}}
-    try:
-        state = await graph.aget_state(config)
-    except Exception as exc:
-        raise HTTPException(status_code=404, detail=f"Workflow not found: {exc}") from exc
-
-    if not state or not state.values:
-        return {"workflow_id": workflow_id, "status": "RUNNING"}
-
-    values = state.values
-    terminal = values.get("terminal_status")
-    risk_tier = values.get("risk_tier")
-
-    # Waiting for human approval
-    if state.next and "post_approval_node" in state.next:
-        return {
-            "workflow_id": workflow_id,
-            "status": "AWAITING_APPROVAL",
-            "risk_tier": risk_tier,
-            "risk_reasons": values.get("risk_reasons", []),
-        }
+async def get_workflow_status(workflow_id: uuid.UUID, settings: AppSettings) -> dict:
+    """Lightweight status check. Frontend polls this while status is RUNNING."""
+    run = await store.get_run(str(workflow_id))
+    if run is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
 
     return {
-        "workflow_id": workflow_id,
-        "status": terminal or "RUNNING",
-        "risk_tier": risk_tier,
+        "workflow_id": str(workflow_id),
+        "status": run["status"],
+        "risk_tier": run["risk_tier"],
+        "risk_reasons": run["risk_reasons"],
     }
 
 
 @router.get("/{workflow_id}")
-async def get_workflow_result(workflow_id: str, settings: AppSettings, graph: Graph) -> dict:
+async def get_workflow_result(workflow_id: uuid.UUID, settings: AppSettings) -> dict:
     """
-    Return the full ProcurementDecisionPacket for a completed workflow.
-    Returns 404 if not found, 202 if still running.
+    Return the full ProcurementDecisionPacket for a finished workflow.
+    Returns 404 if not found, 202 if it has no packet yet (running or awaiting approval).
     """
-    config = {"configurable": {"thread_id": workflow_id}}
-    try:
-        state = await graph.aget_state(config)
-    except Exception as exc:
-        raise HTTPException(status_code=404, detail=f"Workflow not found: {exc}") from exc
+    run = await store.get_run(str(workflow_id))
+    if run is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    if not run["final_packet"]:
+        raise HTTPException(status_code=202, detail="Workflow has not finished yet")
 
-    if not state or not state.values:
-        raise HTTPException(status_code=202, detail="Workflow is still running")
-
-    values = state.values
-    packet = values.get("final_packet")
-    if not packet:
-        raise HTTPException(status_code=202, detail="Workflow is still running")
-
-    return packet
-
+    return run["final_packet"]

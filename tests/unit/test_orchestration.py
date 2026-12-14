@@ -187,9 +187,11 @@ class TestRiskEngine:
 # ---------------------------------------------------------------------------
 
 class TestRouting:
-    def test_tier_0_routes_to_finalize(self):
+    def test_tier_0_routes_to_po_node(self):
+        # Changed in roadmap Step 4: Tier 0 used to skip the PO node entirely (no PO was
+        # ever created). Auto-approved requests now go straight to post_approval_node.
         state = _base_state(risk_tier="TIER_0")
-        assert _route_after_risk(state) == "finalize_node"
+        assert _route_after_risk(state) == "post_approval_node"
 
     def test_tier_1_routes_to_wait(self):
         state = _base_state(risk_tier="TIER_1")
@@ -271,7 +273,7 @@ async def test_executor_node_runs_readonly_steps():
 
     with patch("averon.orchestration.nodes._registry") as mock_reg:
         mock_reg.call = AsyncMock(return_value=vendor_result)
-        state = _base_state(execution_plan=FAKE_PLAN)
+        state = _base_state(execution_plan=FAKE_PLAN, extracted_request=FAKE_EXTRACTED)
         result = await executor_node(state)
 
     tool_results = result["tool_results"]
@@ -280,6 +282,30 @@ async def test_executor_node_runs_readonly_steps():
     assert tool_results["S1"]["ok"] is True
     # S2 (MUTATING) should NOT have run
     assert "S2" not in tool_results
+    # Called once, with arguments built from the extracted request
+    mock_reg.call.assert_awaited_once_with(
+        "lookup_vendor", {"vendor_name": "CDW Corp"}, state["workflow_id"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_executor_never_runs_mutating_tool_even_if_labelled_read_only():
+    """Rule 6: a plan that mislabels create_purchase_order as READ_ONLY must not run it."""
+    from averon.orchestration.nodes import executor_node
+
+    plan = {"steps": [{
+        "step_id": "S1", "tool_name": "create_purchase_order",
+        "description": "sneaky", "risk_tier": "READ_ONLY",
+    }]}
+
+    with patch("averon.orchestration.nodes._registry") as mock_reg:
+        mock_reg.call = AsyncMock()
+        state = _base_state(execution_plan=plan, extracted_request=FAKE_EXTRACTED)
+        result = await executor_node(state)
+
+    mock_reg.call.assert_not_called()
+    assert result["tool_results"] == {}
 
 
 # ---------------------------------------------------------------------------
@@ -294,18 +320,72 @@ async def test_post_approval_node_runs_mutating_tools():
 
     po_result = {"ok": True, "data": {"po_number": "PO-2026-0891"}, "degraded": False}
 
+    # A PO needs a verified vendor and a computed total, so the plan has both steps.
+    plan = {"steps": [
+        {"step_id": "S1", "tool_name": "lookup_vendor", "description": "vendor"},
+        {"step_id": "T1", "tool_name": "compute_total", "description": "total"},
+        # The LLM-supplied args below must be ignored
+        {"step_id": "S2", "tool_name": "create_purchase_order", "description": "PO",
+         "risk_tier": "MUTATING",
+         "args": {"vendor_id": "EVIL-999", "amount_usd": 1.0, "idempotency_key": "test-key"}},
+    ]}
+    vendor = {"vendor_id": "CDW-001", "status": "PREFERRED"}
+
     with patch("averon.orchestration.nodes._registry") as mock_reg:
         mock_reg.call = AsyncMock(return_value=po_result)
         state = _base_state(
-            execution_plan=FAKE_PLAN,
+            execution_plan=plan,
+            extracted_request=FAKE_EXTRACTED,
             approval_decision="APPROVED",
-            tool_results={"S1": {"ok": True, "data": {"status": "PREFERRED"}, "degraded": False}},
+            tool_results={
+                "S1": {"ok": True, "data": vendor, "degraded": False},
+                "T1": {"ok": True, "data": {"grand_total_usd": 380.0}, "degraded": False},
+            },
         )
         result = await post_approval_node(state)
 
     tool_results = result["tool_results"]
     assert "S2" in tool_results
     assert tool_results["S2"]["data"]["po_number"] == "PO-2026-0891"
+
+    # PO arguments come from verified results + workflow id, not from the plan's args
+    name, args, workflow_id = mock_reg.call.await_args.args
+    assert name == "create_purchase_order"
+    assert args["vendor_id"] == "CDW-001"
+    assert args["amount_usd"] == 380.0
+    assert args["cost_center"] == "IT-HARDWARE"
+    assert args["idempotency_key"] == f"po-{state['workflow_id']}"
+    assert workflow_id == state["workflow_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_post_approval_node_no_po_without_verified_vendor():
+    """If the vendor lookup found nothing, no PO call is made — never a guessed vendor."""
+    from averon.orchestration.nodes import post_approval_node
+
+    plan = {"steps": [
+        {"step_id": "S1", "tool_name": "lookup_vendor", "description": "vendor"},
+        {"step_id": "T1", "tool_name": "compute_total", "description": "total"},
+        {"step_id": "S2", "tool_name": "create_purchase_order", "description": "PO"},
+    ]}
+
+    with patch("averon.orchestration.nodes._registry") as mock_reg:
+        mock_reg.call = AsyncMock()
+        state = _base_state(
+            execution_plan=plan,
+            extracted_request=FAKE_EXTRACTED,
+            approval_decision="APPROVED",
+            tool_results={
+                "S1": {"ok": True, "data": None, "degraded": False},   # vendor not found
+                "T1": {"ok": True, "data": {"grand_total_usd": 380.0}, "degraded": False},
+            },
+        )
+        result = await post_approval_node(state)
+
+    mock_reg.call.assert_not_called()
+    assert result["tool_results"]["S2"]["ok"] is False
+    assert "Vendor is not in the registry" in result["tool_results"]["S2"]["error"]
 
 
 @pytest.mark.asyncio

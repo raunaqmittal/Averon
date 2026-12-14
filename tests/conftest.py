@@ -34,7 +34,7 @@ TEST_DATABASE_URL = os.environ.get(
 )
 
 # Tables the app writes to. Cleared before every DB test (seed tables are re-seeded).
-APP_TABLES = "purchase_orders, audit_logs, workflow_runs, evaluation_runs"
+APP_TABLES = "purchase_orders, audit_logs, workflow_runs, evaluation_runs, knowledge_documents"
 CHECKPOINT_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes")
 
 
@@ -119,6 +119,28 @@ async def app(clean_db):
         yield application
 
 
+async def ingest_policies() -> None:
+    """Ingest the real policy files (real parser, chunker, store) with offline embeddings.
+    Needs the app pool to be open."""
+    from ingest import ingest_file
+
+    from averon.retrieval.chunker import TextChunker
+    from averon.retrieval.embedder import FakeEmbeddingProvider
+    from averon.retrieval.parser import DocumentParser
+    from averon.retrieval.store import HybridSearchStore
+
+    for path in sorted((ROOT / "data" / "policies").glob("*.*")):
+        if path.suffix in (".md", ".csv"):
+            await ingest_file(
+                path, DocumentParser(), TextChunker(), FakeEmbeddingProvider(), HybridSearchStore()
+            )
+
+
+@pytest.fixture
+async def policies(app):
+    await ingest_policies()
+
+
 @pytest.fixture
 async def client(app):
     """HTTP client that talks to the app in-process."""
@@ -132,12 +154,14 @@ class FakeGateway:
     """
     Stand-in for LLMGateway: returns scripted answers instead of calling an LLM.
 
-    Script structured answers by response model class, plain-text answers with `text`:
+    Script structured answers by response model class, plain-text answers with `text`
+    (a string, or a function that gets the messages and returns a string):
         gw = FakeGateway({ExtractedRequest: extracted, ExecutionPlan: plan}, text="1: SUPPORTED")
+    An Exception as an answer is raised instead of returned.
     Every call is recorded in gw.calls. Returns the same 3-tuple as the real gateway.
     """
 
-    def __init__(self, responses: dict | None = None, text: str = "") -> None:
+    def __init__(self, responses: dict | None = None, text="") -> None:  # noqa: ANN001
         self.responses = responses or {}
         self.text = text
         self.calls: list[dict] = []
@@ -151,7 +175,8 @@ class FakeGateway:
     ) -> tuple[BaseModel | str, int, int]:
         self.calls.append({"model": model, "messages": messages, "response_model": response_model})
         if response_model is None:
-            return self.text, 10, 5
+            text = self.text(messages) if callable(self.text) else self.text
+            return text, 10, 5
         answer = self.responses[response_model]
         if isinstance(answer, Exception):
             raise answer

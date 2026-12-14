@@ -71,6 +71,75 @@ TOOL_CATALOG: list[dict] = [
 ]
 
 
+def is_mutating(tool_name: str) -> bool:
+    """True if the tool writes data. Decided by the catalog — never by the LLM."""
+    return any(
+        t["name"] == tool_name and t["risk_tier"] == ToolRiskTier.MUTATING for t in TOOL_CATALOG
+    )
+
+
+def bind_args(tool_name: str, extracted: dict, done: dict, workflow_id: str) -> dict:
+    """
+    Build a tool's arguments in code. The LLM only chooses WHICH tools run —
+    it never supplies vendor IDs, amounts, FX rates or idempotency keys.
+
+    Args:
+        extracted:   ExtractedRequest dict (what the user asked for).
+        done:        tool_name → data of tools that already succeeded.
+        workflow_id: used to build the PO idempotency key.
+
+    Raises ValueError when a needed value is missing (the step is then marked failed).
+    """
+    currency = (extracted.get("currency") or "").upper()
+
+    if tool_name == "lookup_vendor":
+        if not extracted.get("vendor_name"):
+            raise ValueError("Vendor name is missing")
+        return {"vendor_name": extracted["vendor_name"]}
+
+    if tool_name == "check_budget":
+        if not extracted.get("cost_center"):
+            raise ValueError("Cost center is missing")
+        return {"cost_center": extracted["cost_center"]}
+
+    if tool_name == "get_fx_rate":
+        if not currency:
+            raise ValueError("Currency is missing")
+        return {"from_currency": currency}
+
+    if tool_name == "compute_total":
+        if extracted.get("quantity") is None or extracted.get("unit_price") is None:
+            raise ValueError("Quantity or unit price is missing")
+        if currency == "USD":
+            fx_rate = 1.0
+        elif "get_fx_rate" in done:
+            fx_rate = done["get_fx_rate"]["rate"]
+        else:
+            raise ValueError(f"No FX rate available for currency '{currency}'")
+        return {
+            "quantity": extracted["quantity"],
+            "unit_price": extracted["unit_price"],
+            "fx_rate": fx_rate,
+        }
+
+    if tool_name == "create_purchase_order":
+        if "lookup_vendor" not in done:
+            raise ValueError("Vendor is not in the registry — cannot create a purchase order")
+        if "compute_total" not in done:
+            raise ValueError("Total was not computed — cannot create a purchase order")
+        if not extracted.get("cost_center"):
+            raise ValueError("Cost center is missing")
+        return {
+            "vendor_id": done["lookup_vendor"]["vendor_id"],
+            "cost_center": extracted["cost_center"],
+            "amount_usd": done["compute_total"]["grand_total_usd"],
+            "idempotency_key": f"po-{workflow_id}",
+            "description": f"{extracted.get('quantity')} x {extracted.get('item_description')}",
+        }
+
+    raise ValueError(f"Unknown tool: {tool_name}")
+
+
 class ToolRegistry:
     """
     Instantiates tool clients and dispatches tool calls by name.
@@ -87,10 +156,7 @@ class ToolRegistry:
 
     def is_mutating(self, tool_name: str) -> bool:
         """Return True if the named tool is MUTATING (requires approval)."""
-        for tool in TOOL_CATALOG:
-            if tool["name"] == tool_name:
-                return tool["risk_tier"] == ToolRiskTier.MUTATING
-        return False
+        return is_mutating(tool_name)
 
     async def call(self, tool_name: str, args: dict, workflow_id: str = "") -> dict:
         """

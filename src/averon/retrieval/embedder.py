@@ -10,6 +10,8 @@ Usage:
 """
 
 import asyncio
+import re
+import zlib
 
 from google import genai  # google-genai SDK (replaces deprecated google-generativeai)
 from google.genai import types as genai_types
@@ -69,14 +71,27 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
             config=genai_types.EmbedContentConfig(task_type="RETRIEVAL_DOCUMENT"),
         )
         # result.embeddings is a list of ContentEmbedding objects
-        return [list(e.values) for e in result.embeddings]
+        vectors = [list(e.values or []) for e in result.embeddings or []]
+        if len(vectors) != len(texts):
+            raise RuntimeError(f"Expected {len(texts)} embeddings, got {len(vectors)}")
+        return vectors
 
 
 class FakeEmbeddingProvider(EmbeddingProvider):
     """
-    Returns zero vectors — for unit tests only.
-    Use this in tests to avoid hitting the real Gemini API.
+    Offline embeddings for tests — no API call.
+
+    Each word adds 1 to one slot of the vector (chosen by a hash of the word),
+    so texts that share words get similar vectors. Not semantic, but deterministic
+    and good enough to exercise real pgvector search. (All-zero vectors would make
+    cosine distance undefined.)
     """
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
-        return [[0.0] * EMBEDDING_DIM for _ in texts]
+        vectors = []
+        for text in texts:
+            vec = [0.0] * EMBEDDING_DIM
+            for word in re.findall(r"\w+", text.lower()) or ["empty"]:
+                vec[zlib.crc32(word.encode()) % EMBEDDING_DIM] += 1.0
+            vectors.append(vec)
+        return vectors

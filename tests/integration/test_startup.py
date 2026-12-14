@@ -57,11 +57,10 @@ async def test_checkpoint_survives_app_restart(clean_db):
     assert state.values["raw_request"] == "4 mice from CDW"
 
 
-async def test_status_route_uses_checkpointed_graph(client, app):
-    """The status route must read from the durable graph, not error out."""
-    config = {"configurable": {"thread_id": "wf-123"}}
-    await app.state.graph.aupdate_state(config, {"risk_tier": "TIER_1"})
-
-    resp = await client.get("/api/v1/workflows/wf-123/status")
-    assert resp.status_code == 200
-    assert resp.json()["risk_tier"] == "TIER_1"
+async def test_unknown_workflow_is_404_not_running(client):
+    """Status/result come from workflow_runs: an id that was never submitted is 404.
+    (Before roadmap Step 5 an unknown id was reported as RUNNING.)"""
+    unknown = "00000000-0000-4000-8000-000000000000"
+    assert (await client.get(f"/api/v1/workflows/{unknown}/status")).status_code == 404
+    assert (await client.get(f"/api/v1/workflows/{unknown}")).status_code == 404
+    assert (await client.get("/api/v1/workflows/not-a-uuid/status")).status_code == 422

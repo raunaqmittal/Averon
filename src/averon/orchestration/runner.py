@@ -1,0 +1,115 @@
+"""
+Workflow runner — runs the graph and keeps the database records in step with it.
+
+  run_workflow()    start a new workflow (workflow_runs row must already exist)
+  apply_decision()  record a reviewer's decision, then resume the paused workflow
+  recover_runs()    at startup: finish or fail anything a crash left as RUNNING
+
+Errors are never swallowed: a graph failure is recorded as FAILED with the reason,
+and a database failure while recording is raised (and repaired by recover_runs).
+"""
+
+import logging
+
+from averon.approval.approval_service import ApprovalService
+from averon.db import workflow_store as store
+from averon.orchestration.graph import APPROVAL_NODE, DECISIONS, resume_with_decision
+from averon.orchestration.state import WorkflowState
+
+logger = logging.getLogger(__name__)
+
+_approvals = ApprovalService()
+
+
+def _config(workflow_id: str) -> dict:
+    return {"configurable": {"thread_id": workflow_id}, "recursion_limit": 15}
+
+
+async def _sync(graph, workflow_id: str) -> dict:  # noqa: ANN001
+    """Copy the graph's current outcome into the database. Returns the state values."""
+    state = await graph.aget_state(_config(workflow_id))
+    await store.sync_run(workflow_id, state.values, paused=APPROVAL_NODE in state.next)
+    return state.values
+
+
+async def run_workflow(graph, workflow_id: str, request_text: str, department: str | None) -> None:  # noqa: ANN001
+    """Run a new workflow until it ends or pauses for approval, then record the outcome."""
+    initial_state: WorkflowState = {
+        "workflow_id": workflow_id,
+        "thread_id": workflow_id,
+        "user_id": None,
+        "raw_request": request_text,
+        "department": department,
+        "extracted_request": None,
+        "execution_plan": None,
+        "plan_fallback_reason": None,
+        "retrieval_results": [],
+        "policy_conflict_detected": False,
+        "retrieval_error": None,
+        "tool_results": {},
+        "total_usd": None,
+        "fx_rate": None,
+        "verification_report": None,
+        "risk_tier": None,
+        "risk_reasons": [],
+        "approval_id": None,
+        "approval_decision": None,
+        "edited_args": None,
+        "reviewer_note": None,
+        "final_packet": None,
+        "terminal_status": None,
+        "total_tokens": 0,
+        "error": None,
+    }
+    try:
+        await graph.ainvoke(initial_state, config=_config(workflow_id))
+    except Exception as exc:
+        logger.exception("Workflow run failed", extra={"workflow_id": workflow_id})
+        await store.mark_failed(workflow_id, f"{type(exc).__name__}: {exc}")
+        return
+
+    await _sync(graph, workflow_id)
+
+
+async def apply_decision(graph, workflow_id: str, decision: dict) -> dict:  # noqa: ANN001
+    """
+    Record a reviewer's decision and resume the workflow. Returns the final state values.
+
+    Raises ValueError for an unknown decision, NotAwaitingApprovalError if the
+    workflow is not waiting for one (this is what stops double approvals).
+    """
+    if decision.get("decision") not in DECISIONS:
+        raise ValueError(f"Invalid approval decision: {decision.get('decision')!r}")
+
+    await _approvals.decide(workflow_id, decision)   # row-locked: only one caller gets past here
+
+    try:
+        await resume_with_decision(graph, workflow_id, decision)
+    except Exception as exc:
+        logger.exception("Resume after approval failed", extra={"workflow_id": workflow_id})
+        await store.mark_failed(workflow_id, f"{type(exc).__name__}: {exc}")
+        raise
+
+    return await _sync(graph, workflow_id)
+
+
+async def recover_runs(graph) -> None:  # noqa: ANN001
+    """
+    Repair workflows a crash left as RUNNING, using the checkpoint as the truth:
+      - decision recorded but graph still paused → apply the decision now
+      - graph already ended or paused            → record that outcome
+      - graph stopped mid-run                    → mark FAILED (requester resubmits)
+    """
+    for workflow_id in await store.running_ids():
+        state = await graph.aget_state(_config(workflow_id))
+        paused = APPROVAL_NODE in state.next
+        decision = await _approvals.decided(workflow_id) if paused else None
+
+        if decision:
+            await resume_with_decision(graph, workflow_id, decision)
+            await _sync(graph, workflow_id)
+        elif paused or state.values.get("terminal_status"):
+            await _sync(graph, workflow_id)
+        else:
+            await store.mark_failed(workflow_id, "Interrupted by a restart before it finished")
+        logger.warning("Recovered unfinished workflow", extra={"workflow_id": workflow_id})

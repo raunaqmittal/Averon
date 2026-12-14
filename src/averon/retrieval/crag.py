@@ -9,15 +9,13 @@ For each retrieved chunk:
 Also detects temporal conflicts: when an ACTIVE and SUPERSEDED policy
 document both contain contradictory threshold values for the same topic.
 
-The grader calls the LLM (tier_fast) to grade each chunk.
+The grader calls the LLM (tier_fast) through LLMGateway to grade each chunk.
 Temporal conflict detection is done with simple regex — no LLM needed.
 """
 
 import re
 
-import litellm  # type: ignore[import]
-
-from averon.config import get_settings
+from averon.llm.gateway import LLMGateway
 from averon.schemas.evidence import CRAGGrade, EvidenceChunk, RetrievalResult
 
 # Regex to find dollar threshold patterns like "$500", "$3,500", "$5,000"
@@ -44,12 +42,16 @@ Grade:"""
 class CRAGGrader:
     """Grades retrieved chunks and detects temporal policy conflicts."""
 
-    def __init__(self):
-        self.settings = get_settings()
+    def __init__(self, gateway: LLMGateway, settings) -> None:  # noqa: ANN001
+        self._gw = gateway
+        self.settings = settings
 
-    async def grade(self, query: str, chunks: list[EvidenceChunk]) -> RetrievalResult:
+    async def grade(
+        self, query: str, chunks: list[EvidenceChunk]
+    ) -> tuple[RetrievalResult, int]:
         """
         Grade all chunks for relevance, then check for temporal conflicts.
+        Returns (RetrievalResult, tokens_used).
 
         Args:
             query: The original user query or retrieval query.
@@ -59,41 +61,43 @@ class CRAGGrader:
             RetrievalResult with grades and any conflict information.
         """
         graded = []
+        tokens = 0
         for chunk in chunks:
-            grade = await self._grade_chunk(query, chunk.content)
-            chunk.crag_grade = grade
+            chunk.crag_grade, used = await self._grade_chunk(query, chunk.content)
+            tokens += used
             graded.append(chunk)
 
         conflict, detail = self._detect_temporal_conflict(graded)
 
         top_grade = self._top_grade(graded)
 
-        return RetrievalResult(
+        result = RetrievalResult(
             query=query,
             chunks=graded,
             top_grade=top_grade,
             policy_conflict_detected=conflict,
             conflict_detail=detail,
         )
+        return result, tokens
 
-    async def _grade_chunk(self, query: str, content: str) -> CRAGGrade:
-        """Ask the LLM to grade a single chunk."""
+    async def _grade_chunk(self, query: str, content: str) -> tuple[CRAGGrade, int]:
+        """Ask the LLM to grade a single chunk. Returns (grade, tokens_used)."""
         prompt = GRADER_PROMPT.format(query=query, content=content[:1500])
 
         try:
-            response = await litellm.acompletion(
+            answer, prompt_tokens, completion_tokens = await self._gw.complete(
                 model=self.settings.llm_tier_fast,
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=5,
-                temperature=0,
             )
-            answer = response.choices[0].message.content.strip().upper()
-            if answer in ("CORRECT", "AMBIGUOUS", "INCORRECT"):
-                return CRAGGrade(answer)
-            return CRAGGrade.AMBIGUOUS
         except Exception:
             # If LLM fails, default to AMBIGUOUS (conservative)
-            return CRAGGrade.AMBIGUOUS
+            return CRAGGrade.AMBIGUOUS, 0
+
+        words = str(answer).strip().upper().split()
+        grade = words[0].strip(".:") if words else ""
+        if grade in ("CORRECT", "AMBIGUOUS", "INCORRECT"):
+            return CRAGGrade(grade), prompt_tokens + completion_tokens
+        return CRAGGrade.AMBIGUOUS, prompt_tokens + completion_tokens
 
     def _detect_temporal_conflict(
         self, chunks: list[EvidenceChunk]

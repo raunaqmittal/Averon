@@ -100,6 +100,10 @@ class ProcurementDecisionPacket(BaseModel):
     cost_center: str | None = None
     handles_pii: bool = False
 
+    # Clarification (status AWAITING_CLARIFICATION): what the requester must still provide
+    missing_fields: list[str] = Field(default_factory=list)
+    clarification_questions: list[str] = Field(default_factory=list)
+
     # Risk classification
     risk_tier: str | None = None
     risk_reasons: list[str] = Field(default_factory=list)

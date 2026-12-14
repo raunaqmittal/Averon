@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from averon.llm.gateway import LLMGateway
 from averon.llm.prompts.planner import PLANNER_SYSTEM_PROMPT
-from averon.schemas.plan import ExecutionPlan, RiskTier, StepStatus
+from averon.schemas.plan import ExecutionPlan, PlanStep, RiskTier, StepStatus
 from averon.schemas.request import ExtractedRequest
 from averon.tools.registry import ToolRegistry
 
@@ -30,6 +30,8 @@ class DAGPlanner:
     """
 
     MAX_STEPS = 8
+    # Every purchase must be checked by these tools before a PO can be created
+    REQUIRED_TOOLS = ("lookup_vendor", "check_budget", "compute_total", "create_purchase_order")
 
     def __init__(self, gateway: LLMGateway, registry: ToolRegistry, settings) -> None:  # noqa: ANN001
         self._gw = gateway
@@ -102,10 +104,61 @@ class DAGPlanner:
         )
         assert isinstance(plan, ExecutionPlan)
 
-        # Set total_steps and reset all statuses to PENDING
+        # Set total_steps, reset statuses, and take MUTATING/READ_ONLY from the
+        # tool catalog — the LLM's own label is never trusted (Rule 6).
         plan.total_steps = len(plan.steps)
         for step in plan.steps:
             step.status = StepStatus.PENDING
+            mutating = self._registry.is_mutating(step.tool_name)
+            step.risk_tier = RiskTier.MUTATING if mutating else RiskTier.READ_ONLY
 
         self._validate(plan, known_tools)
         return plan, prompt_tokens + completion_tokens
+
+    def check_complete(self, plan: ExecutionPlan, request: ExtractedRequest) -> None:
+        """Raise PlannerError if the plan skips a required check."""
+        by_tool = {s.tool_name: s for s in plan.steps}
+
+        missing = [t for t in self.REQUIRED_TOOLS if t not in by_tool]
+        if missing:
+            raise PlannerError(f"Plan is missing required steps: {', '.join(missing)}.")
+
+        if _needs_fx(request):
+            fx = by_tool.get("get_fx_rate")
+            if fx is None or fx.step_id not in by_tool["compute_total"].depends_on:
+                raise PlannerError("Non-USD request: compute_total must depend on get_fx_rate.")
+
+    def default_plan(self, request: ExtractedRequest) -> ExecutionPlan:
+        """Fixed, safe plan used when the LLM plan is missing or invalid."""
+        fx = _needs_fx(request)
+        steps = [
+            PlanStep(step_id="S1", tool_name="lookup_vendor", description="Check vendor status"),
+            PlanStep(step_id="S2", tool_name="check_budget", description="Check available budget"),
+        ]
+        if fx:
+            steps.append(
+                PlanStep(step_id="S3", tool_name="get_fx_rate", description="Fetch FX rate to USD")
+            )
+        steps.append(
+            PlanStep(
+                step_id="S4",
+                tool_name="compute_total",
+                description="Compute total in USD",
+                depends_on=["S3"] if fx else [],
+            )
+        )
+        steps.append(
+            PlanStep(
+                step_id="S5",
+                tool_name="create_purchase_order",
+                description="Create purchase order (after approval)",
+                depends_on=["S1", "S2", "S4"],
+                risk_tier=RiskTier.MUTATING,
+            )
+        )
+        return ExecutionPlan(steps=steps, total_steps=len(steps))
+
+
+def _needs_fx(request: ExtractedRequest) -> bool:
+    """True when the request is not in USD (so an FX rate is required)."""
+    return (request.currency or "").upper() != "USD"

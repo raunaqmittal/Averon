@@ -5,7 +5,7 @@ Averon is an agentic AI workflow service for **Procurement, Vendor Approval, and
 - Multi-step agentic reasoning (LangGraph `StateGraph` DAG planning & execution)
 - Enterprise knowledge retrieval (hybrid `pgvector` + `tsvector` SQL RRF with CRAG grading)
 - External tool/API invocation (vendor DB, budget DB, FX rate API, idempotent PO creation)
-- Human-in-the-loop approval (durable LangGraph `interrupt_before=["post_approval_node"]` + PostgreSQL checkpointing)
+- Human-in-the-loop approval (LangGraph dynamic `interrupt()` inside the side-effect-free `approval_gate_node` + PostgreSQL checkpointing)
 - Two-layer hallucination verification (deterministic Python `Decimal` math + cross-family Gemini judge)
 - Evaluation & tracing (ProcureBench-35 dataset + ablation scripts in `evals/`, optional LangSmith `@traceable`)
 - Production deployment blueprint ($0 target stack: Render Free + Neon Free + Cloudflare Pages)
@@ -64,7 +64,7 @@ src/averon/           ← Main Python package (src layout)
 
 5. **Cross-family verification only.** Groq output is verified by Gemini (not the same Groq model). Never same-model self-checking.
 
-6. **Mutating tools only after `interrupt()`.** All tool calls that write to DB or external APIs must live in `post_approval_node`, never in or before `risk_node`. LangGraph re-executes the interrupted node on resume — a mutating tool before `interrupt()` would run twice.
+6. **Mutating tools only after `interrupt()`.** All tool calls that write to DB or external APIs must live in `post_approval_node`, never in or before `risk_node`. Tier 1/2 pause in `approval_gate_node`, which calls `interrupt()` and nothing else: LangGraph re-executes the interrupted node on resume, so that node must stay free of side effects. Tier 0 routes straight from `risk_node` to `post_approval_node`. Resume only through `resume_with_decision()` in `orchestration/graph.py`.
 
 7. **Module boundaries are enforced.** Only `orchestration/` imports `langgraph`. Only `api/` imports `fastapi`. Everything else is pure Python with no framework deps.
 
@@ -85,7 +85,7 @@ Employee submits a natural-language purchase request. The agent:
 5. Fetches FX rate (`get_fx_rate`) if multi-currency
 6. Verifies arithmetic deterministically + policy claims via cross-family judge
 7. Classifies risk tier (Tier 0: auto-approve; Tier 1/2: human approval required)
-8. Pauses for human reviewer (approve / edit & approve / reject)
+8. Pauses for human reviewer at `approval_gate_node` (approve / edit & approve / reject); requests missing mandatory fields end as `AWAITING_CLARIFICATION` and are resubmitted
 9. Creates PO idempotently if approved
 10. Returns `ProcurementDecisionPacket` with citations, ERS score, full trace
 
