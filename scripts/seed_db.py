@@ -37,7 +37,10 @@ async def seed(database_url: str, users: list[tuple[str, str, str]] | None = Non
     """
     import psycopg
 
-    from averon.db.users import hash_api_key
+    from averon.db.users import new_key_hash
+
+    # Validate and hash every key BEFORE touching the database (raises on a short key)
+    user_rows = [(email, role, new_key_hash(key)) for email, role, key in users or []]
 
     async with await psycopg.AsyncConnection.connect(database_url, autocommit=False) as conn:
         # ------------------------------------------------------------------
@@ -129,7 +132,7 @@ async def seed(database_url: str, users: list[tuple[str, str, str]] | None = Non
         # ------------------------------------------------------------------
         # Users (API keys). Re-running updates the key and role for an email.
         # ------------------------------------------------------------------
-        if users:
+        if user_rows:
             async with conn.cursor() as cur:
                 await cur.executemany(
                     """
@@ -139,9 +142,9 @@ async def seed(database_url: str, users: list[tuple[str, str, str]] | None = Non
                         role = EXCLUDED.role, hashed_key = EXCLUDED.hashed_key,
                         is_active = TRUE, updated_at = NOW()
                     """,
-                    [(email, role, hash_api_key(key)) for email, role, key in users],
+                    user_rows,
                 )
-        print(f"  -> {len(users or [])} users seeded OK")
+        print(f"  -> {len(user_rows)} users seeded OK")
 
         await conn.commit()
 

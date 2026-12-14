@@ -12,16 +12,18 @@ Responses: 401 no/invalid key · 403 role may not decide this request (or it is 
 import uuid
 from dataclasses import asdict
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from averon.api.dependencies import AppSettings, Graph, Reviewer
-from averon.api.middleware import User
+from averon.api.middleware import User, reviewer
 from averon.approval.approval_service import NotAuthorizedError, NotAwaitingApprovalError
 from averon.orchestration.graph import validate_decision
 from averon.orchestration.runner import apply_decision
 
-router = APIRouter(prefix="/approvals", tags=["Approvals"])
+# Auth is on the ROUTER: every route added here is reviewer-only by default.
+# Which reviewer may decide which request is checked in ApprovalService.decide().
+router = APIRouter(prefix="/approvals", tags=["Approvals"], dependencies=[Depends(reviewer)])
 
 
 class EditedArgs(BaseModel):

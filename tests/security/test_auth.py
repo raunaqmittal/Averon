@@ -19,7 +19,9 @@ pytestmark = pytest.mark.security
 
 UNKNOWN_ID = "00000000-0000-4000-8000-000000000000"
 
-# Every business route. If a route is added, this list (and its protection) must be updated.
+# The business routes that exist today, used to run the checks below once per route.
+# Protection does not depend on this list: test_every_api_operation_requires_a_key reads
+# the routes from the running app, and auth sits on the routers.
 BUSINESS_ROUTES = {
     ("POST", "/api/v1/workflows"),
     ("GET", "/api/v1/workflows/{workflow_id}/status"),
@@ -62,9 +64,53 @@ def _assert_safe_error(resp, status: int, code: str) -> None:
 # Every business route is protected
 # ---------------------------------------------------------------------------
 
-async def test_route_inventory_is_exactly_what_we_protect(app):
-    """No route exists outside the known business + public lists."""
-    assert _app_routes(app) == BUSINESS_ROUTES | PUBLIC_ROUTES
+async def test_every_api_operation_requires_a_key(app, anon_client):
+    """Every HTTP operation the app serves (read from its own OpenAPI schema) is either
+    one of the two public health checks or refuses a request without a key."""
+    operations = _app_routes(app)
+    assert operations >= BUSINESS_ROUTES                    # the known routes are all served
+
+    public = {op for op in operations if not op[1].startswith("/api/v1")}
+    assert public == PUBLIC_ROUTES                          # nothing else is outside /api/v1
+
+    for method, path in sorted(operations - public):
+        url = path.replace("{workflow_id}", UNKNOWN_ID)
+        resp = await anon_client.request(method, url, json={})
+        _assert_safe_error(resp, 401, "UNAUTHORIZED")
+
+
+async def test_route_added_without_declaring_auth_is_still_protected(app, anon_client):
+    """Auth lives on the routers, so a new route that forgets about auth is protected anyway."""
+    from httpx import ASGITransport, AsyncClient
+
+    from averon.api.main import create_app
+    from averon.api.routes import approvals, documents, workflows
+
+    async def forgot_auth() -> dict:        # no CurrentUser / Reviewer parameter at all
+        return {"secret": "data"}
+
+    PROBE = "/probe/no-auth"                # two segments: cannot match /{workflow_id}
+    routers = (workflows.router, approvals.router, documents.router)
+    try:
+        for router in routers:
+            router.add_api_route(PROBE, forgot_auth, methods=["GET"])
+        probe_app = create_app()             # includes the routers with the new routes
+        transport = ASGITransport(app=probe_app)
+        async with AsyncClient(transport=transport, base_url="http://test") as probe:
+            for area in ("workflows", "approvals", "documents"):
+                url = f"/api/v1/{area}{PROBE}"
+                _assert_safe_error(await probe.get(url), 401, "UNAUTHORIZED")
+                assert (await probe.get(url, headers=auth("FINANCE"))).status_code == 200
+
+            # The approvals router is reviewer-only by default
+            forbidden = await probe.get(f"/api/v1/approvals{PROBE}",
+                                        headers=auth("REQUESTER"))
+            _assert_safe_error(forbidden, 403, "FORBIDDEN")
+            assert (await probe.get(f"/api/v1/workflows{PROBE}",
+                                    headers=auth("REQUESTER"))).status_code == 200
+    finally:
+        for router in routers:
+            router.routes[:] = [r for r in router.routes if not r.path.endswith(PROBE)]
 
 
 @pytest.mark.parametrize("method, path", sorted(BUSINESS_ROUTES))
@@ -102,6 +148,36 @@ async def test_valid_key_gets_past_auth_on_every_route(anon_client):
 async def test_health_routes_stay_public(anon_client):
     assert (await anon_client.get("/health")).status_code == 200
     assert (await anon_client.get("/ready")).status_code == 200
+
+
+async def test_short_api_keys_are_refused_before_anything_is_stored(clean_db):
+    """Minimum 32 characters, checked before the seed writes a single row."""
+    from seed_db import seed
+
+    from averon.db.users import MIN_API_KEY_LENGTH, new_key_hash
+
+    assert MIN_API_KEY_LENGTH == 32
+    with pytest.raises(ValueError, match="at least 32 characters"):
+        new_key_hash("x" * 31)
+    assert len(new_key_hash("x" * 32)) == 64
+
+    before = rows(clean_db, "SELECT email, hashed_key FROM users ORDER BY email")
+    with pytest.raises(ValueError, match="at least 32 characters"):
+        await seed(clean_db, [("good@averon.test", "FINANCE", "g" * 40),
+                              ("weak@averon.test", "FINANCE", "short-key")])
+    assert rows(clean_db, "SELECT email, hashed_key FROM users ORDER BY email") == before
+
+
+async def test_short_key_never_authenticates_even_if_inserted_by_hand(anon_client, clean_db):
+    from averon.db.users import hash_api_key
+
+    with psycopg.connect(clean_db, autocommit=True) as conn:
+        conn.execute("INSERT INTO users (email, role, hashed_key) VALUES (%s, 'FINANCE', %s)",
+                     ("byhand@averon.test", hash_api_key("short-key")))
+
+    resp = await anon_client.get("/api/v1/approvals/pending",
+                                 headers={"Authorization": "Bearer short-key"})
+    _assert_safe_error(resp, 401, "UNAUTHORIZED")
 
 
 async def test_only_the_key_hash_is_stored(clean_db):

@@ -41,7 +41,7 @@ uv run python scripts/demo.py --scenario 3   # Multi-Fault Automated Rejection
 ```
 
 ### Method B — Interactive Web UI (Browser Demo)
-Demonstrate the React SPA interface. The backend workflow now runs end to end, but note two current limits: business routes have no authentication yet, and the UI does not yet handle the `AWAITING_CLARIFICATION` status (frontend rebuild is roadmap Step 14). A local run also needs valid Groq/Gemini keys and ingested policies:
+Demonstrate the React SPA interface. The backend workflow now runs end to end, but note the current limits: every business route requires an API key and the UI does not send one yet, so it gets 401 on every call; it also does not handle the `AWAITING_CLARIFICATION` status (frontend rebuild is roadmap Step 14). A local run also needs valid Groq/Gemini keys, seeded demo users and ingested policies:
 
 1. **Start the FastAPI backend:**
    ```bash

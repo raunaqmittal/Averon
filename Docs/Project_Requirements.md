@@ -96,5 +96,5 @@ To maintain clean modular boundaries:
    - LLMs on Groq and Google AI Studio free tiers.
 2. **Memory Efficiency:** Peak backend RAM target under 350 MB to prevent OOM kills on Render Free (zero heavy in-memory ML models).
 3. **Resilience & State Recovery:** Interrupted workflows persist across container restarts using PostgreSQL checkpoints. At startup `recover_runs()` finishes or fails any run a crash left as `RUNNING`.
-4. **Security & Containment:** Never inject credentials or secrets into LLM prompts. Tool arguments (vendor IDs, amounts, FX rates, idempotency keys) are built in code, never taken from the LLM. `verify_api_key()` Bearer dependency is implemented in `api/middleware.py` but **not yet wired onto business routes**.
+4. **Security & Containment:** Never inject credentials or secrets into LLM prompts. Tool arguments (vendor IDs, amounts, FX rates, idempotency keys) are built in code, never taken from the LLM. Every `/api/v1` route requires a per-user API key (`current_user` / `reviewer` dependencies on the routers); approvals additionally check the reviewer's role against the request and refuse self-approval.
 5. **Evaluation Target:** ProcureBench-35 benchmark suite (`evals/procurebench/cases.json`) and 2 ablation experiments (`evals/ablations.py`). *(Scripts exist but are not yet runnable; alignment is roadmap Step 11.)*

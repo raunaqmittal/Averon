@@ -23,7 +23,7 @@
 | LLM routing | LiteLLM SDK | Unified gateway: Groq (primary + fast fallback) · Gemini (verifier) |
 | Database | Neon Serverless Postgres | Relational state, `AsyncPostgresSaver` setup hook, `pgvector` + `tsvector` ($0 free tier) |
 | RAG | `pgvector` HNSW + `tsvector` GIN | SQL RRF fusion, CRAG grading (`src/averon/retrieval/`) |
-| Auth | Bearer API key | `verify_api_key()` in `api/middleware.py` (defined; not yet attached to business routes) |
+| Auth | Bearer API key per user | `current_user` / `reviewer` in `api/middleware.py`, attached to the routers: per-user API keys (`Authorization: Bearer <key>`, SHA-256 hashed in `users`, minimum 32 characters) on every `/api/v1` route; roles REQUESTER / MANAGER / FINANCE / ADMIN |
 | Evaluation | ProcureBench-35 + ablations | 35 cases in `evals/procurebench/cases.json`; `run_eval.py` & `ablations.py` written (alignment fixes needed) |
 | Frontend | React 18 + TypeScript + Vite | Plain-CSS SPA in `frontend/` (`dist/` built, Cloudflare Pages ready) |
 | Packaging | `uv` + `pyproject.toml` | `src` layout, no `setup.py` |
@@ -64,7 +64,7 @@ Incedo Project/
 │   ├── logging_config.py    ← Structured JSON logging
 │   ├── api/                 ← FastAPI only — ONLY module that imports fastapi
 │   │   ├── main.py          ← App factory, lifespan (DB pool, checkpointed graph on app.state.graph, startup recovery), CORS, error handler
-│   │   ├── middleware.py    ← Bearer auth dependency (verify_api_key) — defined, not yet wired to routes
+│   │   ├── middleware.py    ← API-key auth: current_user (401) and reviewer (403), attached to every business router
 │   │   ├── dependencies.py  ← DBConn, AppSettings, AuthToken, Graph type aliases
 │   │   └── routes/          ← health.py, workflows.py, approvals.py (implemented); documents.py (placeholder)
 │   ├── schemas/             ← Pydantic v2 models
@@ -186,7 +186,9 @@ GROQ_API_KEY=gsk_...
 GEMINI_API_KEY=AIza...
 NEON_DATABASE_URL=postgresql://...  # direct — migrations only
 NEON_POOL_URL=postgresql://...      # pooled — app runtime
-API_KEY=your-secure-random-api-key-here
+DEMO_REQUESTER_API_KEY=...          # read by scripts/seed_db.py only (min 32 chars each)
+DEMO_MANAGER_API_KEY=...
+DEMO_FINANCE_API_KEY=...
 
 LANGSMITH_TRACING=false
 LANGSMITH_ENDPOINT=https://api.smith.langchain.com
@@ -276,7 +278,7 @@ ERS = 0.25·S_ret + 0.25·S_tool + 0.20·S_det + 0.20·S_ground + 0.10·S_schema
 | 3 | Tool registry & external integrations (`notifier.py` still stub) | ✅ **COMPLETE** |
 | 4 | Planner & intent extractor | ✅ **COMPLETE** (gateway calls fixed in hardening Step 2) |
 | 5 | LangGraph orchestration | ✅ **COMPLETE** (rewired in hardening Steps 1, 3, 4) |
-| 6 | Verification, risk engine & security | ⚠️ **PARTIAL** — `ApprovalService` implemented; math check and grounding are still weak (hardening Steps 8–9); auth not wired (Step 7) |
+| 6 | Verification, risk engine & security | ✅ **COMPLETE** — `ApprovalService`, independent math check, fail-closed grounding and API-key auth with roles are implemented (hardening Steps 5–8); retrieval quality is still Step 9 |
 | 7 | React frontend & FastAPI routes (`documents.py` still placeholder) | ✅ **COMPLETE** |
 | 8 | LangSmith observability, ProcureBench-35, ablations & CI | ⚠️ **NEEDS FIXES** — `mypy` now clean; eval scripts and CI still pending (hardening Steps 11–12) |
 | 9 | Docker, deployment configs & cold-start hardening | ✅ **COMPLETE** |

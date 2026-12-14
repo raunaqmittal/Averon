@@ -5,9 +5,14 @@ POST   /api/v1/documents/ingest  Admin: ingest a policy document (ADMIN role onl
 GET    /api/v1/documents         List all knowledge documents with status
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
-router = APIRouter(prefix="/documents", tags=["Documents"])
+from averon.api.middleware import current_user
+
+# No routes yet. Auth is already on the router so any route added later is protected.
+router = APIRouter(
+    prefix="/documents", tags=["Documents"], dependencies=[Depends(current_user)]
+)
 
 # ---------------------------------------------------------------------------
 # Phase 1: Full implementation

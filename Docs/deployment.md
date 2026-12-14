@@ -31,7 +31,7 @@ Neon Serverless PostgreSQL    ← Postgres + pgvector + LangGraph checkpoints
 
 - **Verified locally:** 222 tests pass against a pgvector Postgres (LLM, embedding API and FX call faked); `ruff` clean; `mypy` 0 errors; the workflow runs end to end including approvals, edits, budget reservation and restart recovery.
 - **Blocking before any deployment:**
-  1. **No authentication.** Business routes accept anonymous submit, approve and reject (roadmap Step 7).
+  1. **The frontend sends no API key.** Every business route now requires one (roadmap Step 7 is done), so the current UI gets 401 on every call until the frontend step (Step 14).
   2. **Migration `002_persistence.sql` is not applied to Neon.** The app will fail on PO creation without it (it adds the PO number sequence).
   3. **`scripts/migrate.py` prints the database password** in its "Target:" line. Do not run it where the console is logged or shared until Step 7 fixes the redaction.
   4. No real LLM call has been made by the current code paths; model IDs in `LLM_TIER_*` and the embedding model have not been re-confirmed.
@@ -55,7 +55,7 @@ Neon Serverless PostgreSQL    ← Postgres + pgvector + LangGraph checkpoints
 | `GEMINI_API_KEY` | From [aistudio.google.com](https://aistudio.google.com) |
 | `NEON_DATABASE_URL` | Direct connection URL from Neon console |
 | `NEON_POOL_URL` | Pooled connection URL from Neon console |
-| `API_KEY` | Run: `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
+| `DEMO_REQUESTER_API_KEY`, `DEMO_MANAGER_API_KEY`, `DEMO_FINANCE_API_KEY` | One each: `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Read only by `scripts/seed_db.py`, which creates one demo user per key (minimum 32 characters). Not needed by the running API. |
 | `CORS_ALLOWED_ORIGINS` | `https://averon.pages.dev` (update after Cloudflare deploy) |
 
 ### Option B — Manual Deploy
@@ -169,7 +169,7 @@ docker compose up --build
 - [ ] `APP_ENV=production` set on Render
 - [ ] All secrets set via Render dashboard (not committed to git)
 - [ ] `CORS_ALLOWED_ORIGINS` matches exact Cloudflare Pages URL
-- [ ] `API_KEY` set and wired to business routes via `AuthToken`
+- [ ] Migration `003_auth.sql` applied and demo users seeded (`seed_db.py` with the three `DEMO_*_API_KEY` values)
 - [ ] `LANGSMITH_TRACING=true` + `LANGSMITH_API_KEY` set (optional)
 - [ ] Database migrations applied to Neon: `uv run python scripts/migrate.py`
 - [ ] Demo data seeded: `uv run python scripts/seed_db.py`

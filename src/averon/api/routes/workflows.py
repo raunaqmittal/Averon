@@ -15,15 +15,18 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 
 from averon.api.dependencies import AppSettings, CurrentUser, Graph
-from averon.api.middleware import REVIEWER_ROLES, User
+from averon.api.middleware import REVIEWER_ROLES, User, current_user
 from averon.db import workflow_store as store
 from averon.orchestration.runner import run_workflow
 from averon.schemas.request import WorkflowRequest
 
-router = APIRouter(prefix="/workflows", tags=["Workflows"])
+# Auth is on the ROUTER: every route added here needs a valid API key by default.
+router = APIRouter(
+    prefix="/workflows", tags=["Workflows"], dependencies=[Depends(current_user)]
+)
 
 
 async def _visible_run(workflow_id: uuid.UUID, user: User) -> dict:

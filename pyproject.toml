@@ -94,6 +94,7 @@ mypy_path = "src"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+addopts = "-p pytester"   # built-in plugin, used by tests/security/test_network_guard.py
 filterwarnings = ["ignore::DeprecationWarning"]
 # CI: mock all LLM/HTTP calls in unit tests — no live API quota burned
 markers = [

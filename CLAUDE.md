@@ -135,7 +135,7 @@ Employee submits a natural-language purchase request. The agent:
 - Rate limits and the prompt-injection guard are configured but unused (Step 10).
 - No real LLM call has been made by the new code paths; nothing is deployed; migrations 002 and 003 are not on Neon and no users are seeded there.
 - The frontend sends no API key (every call returns 401) and does not know the `AWAITING_CLARIFICATION` status (Step 14).
-- Tests must never reach a real LLM: `tests/conftest.py` blocks it. Fake the gateway (`FakeGateway`) instead.
+- Tests must never reach any external service. `tests/conftest.py` installs a network guard (localhost only) that fails a test on any outside connection attempt, even a swallowed one. Fake the gateway (`FakeGateway`) instead.
 
 ## Common Commands
 ```bash

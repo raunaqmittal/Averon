@@ -23,7 +23,7 @@ Build an agentic AI workflow that:
 | Component | Technology | Role & Current Code Status |
 |---|---|---|
 | **Language & Environment** | Python 3.13.6 · uv | `src/averon/` layout, Pydantic v2 schemas |
-| **Backend API** | FastAPI + Uvicorn | `health`, `workflows`, `approvals` implemented; `documents` route placeholder; `verify_api_key` middleware defined but not yet wired |
+| **Backend API** | FastAPI + Uvicorn | `health`, `workflows`, `approvals` implemented; `documents` route placeholder; per-user API-key auth with roles on every `/api/v1` route |
 | **Agent Orchestration** | LangGraph 1.x | `StateGraph` DAG routing, Postgres checkpointing, HITL via dynamic `interrupt()` in the side-effect-free `approval_gate_node`; runs end to end against a local Postgres |
 | **Database & Vector Search** | Neon PostgreSQL | `pgvector` (`halfvec(768)`) + `tsvector` schema & Neon project configured; live seed/migrate scripts ready |
 | **LLM Gateway** | LiteLLM SDK | Implemented routing for Groq (reasoning/fast fallback) and Gemini (verifier) with backoff retries |

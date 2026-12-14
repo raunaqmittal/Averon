@@ -12,7 +12,9 @@ named averon_test, because the `db` fixture deletes rows before every test.
 """
 
 import asyncio
+import ipaddress
 import os
+import socket
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
@@ -27,6 +29,123 @@ os.environ["LANGSMITH_TRACING"] = "false"
 # ...and must never be able to authenticate to a real LLM provider with the developer's keys.
 os.environ["GROQ_API_KEY"] = "test-key-not-real"
 os.environ["GEMINI_API_KEY"] = "test-key-not-real"
+# litellm downloads a model price list from GitHub when imported unless told to use its local copy
+os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+
+
+# ---------------------------------------------------------------------------
+# Network guard — tests may only talk to this machine (the local Postgres).
+#
+# Installed once, here, before any application code is imported. It covers the LLM,
+# embedding, FX and LangSmith clients alike, because it sits below all of them:
+#   - name lookups (socket.getaddrinfo)           → hostnames such as api.groq.com
+#   - Python socket connects (sync, and asyncio's selector loop)
+#   - Windows' proactor event loop connects
+# A blocked attempt raises NetworkBlockedError AND is recorded, so the test fails even
+# if the application catches the error (see _network_guard / pytest_runtest_call below).
+#
+# Not covered: connections opened by C libraries without Python sockets — in this
+# project that is only libpq (psycopg). _check_safe() below keeps that one local.
+# ---------------------------------------------------------------------------
+
+class NetworkBlockedError(OSError):
+    """A test tried to reach a host other than this machine."""
+
+
+blocked_network_calls: list[str] = []   # filled during a test, checked when it ends
+
+
+def _is_local(host) -> bool:  # noqa: ANN001
+    """True for localhost and loopback addresses (IPv4 127.0.0.0/8 and IPv6 ::1)."""
+    if host is None or host == "":
+        return True   # "no host" means this machine (used when binding)
+    if isinstance(host, bytes):
+        host = host.decode()
+    if host.lower() == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host.split("%")[0])   # drop an IPv6 zone id
+    except ValueError:
+        return False   # any other hostname is external
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+
+def _block(what: str) -> None:
+    blocked_network_calls.append(what)
+    raise NetworkBlockedError(f"Blocked by the test network guard: {what}")
+
+
+def _install_network_guard() -> None:
+    real_getaddrinfo = socket.getaddrinfo
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def is_external(sock, address) -> bool:  # noqa: ANN001
+        internet = sock.family in (socket.AF_INET, socket.AF_INET6)
+        return internet and not _is_local(address[0])
+
+    def getaddrinfo(host, *args, **kwargs):  # noqa: ANN001
+        if not _is_local(host):
+            name = host.decode() if isinstance(host, bytes) else host
+            _block(f"name lookup of {name!r}")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    def connect(self, address):  # noqa: ANN001
+        if is_external(self, address):
+            _block(f"connection to {address[0]}:{address[1]}")
+        return real_connect(self, address)
+
+    def connect_ex(self, address):  # noqa: ANN001
+        if is_external(self, address):
+            _block(f"connection to {address[0]}:{address[1]}")
+        return real_connect_ex(self, address)
+
+    socket.getaddrinfo = getaddrinfo
+    socket.socket.connect = connect  # type: ignore[method-assign]
+    socket.socket.connect_ex = connect_ex  # type: ignore[method-assign]
+
+    # Windows' default (proactor) event loop connects through IOCP, not socket.connect
+    if sys.platform == "win32":
+        from asyncio.windows_events import IocpProactor
+
+        real_iocp_connect = IocpProactor.connect
+
+        def iocp_connect(self, conn, address):  # noqa: ANN001
+            if is_external(conn, address):
+                _block(f"connection to {address[0]}:{address[1]}")
+            return real_iocp_connect(self, conn, address)
+
+        IocpProactor.connect = iocp_connect  # type: ignore[method-assign]
+
+
+_install_network_guard()
+
+
+def _fail_if_network_was_used() -> None:
+    if blocked_network_calls:
+        attempts = "; ".join(blocked_network_calls)
+        blocked_network_calls.clear()
+        pytest.fail(f"Test tried to use the network (blocked): {attempts}", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def network_guard():
+    """
+    Runs for EVERY test. Yields the list of blocked attempts.
+    The test fails if that list is not empty when it ends — even when the code under
+    test caught the NetworkBlockedError. Only tests of the guard itself clear the list.
+    """
+    blocked_network_calls.clear()
+    yield blocked_network_calls
+    _fail_if_network_was_used()   # attempts made during teardown of other fixtures
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):  # noqa: ANN001
+    """Fail the test itself (not just its teardown) for attempts made in setup or the test."""
+    result = yield
+    _fail_if_network_was_used()
+    return result
 
 ROOT = Path(__file__).parent.parent
 MIGRATIONS_DIR = ROOT / "src" / "averon" / "db" / "migrations"
@@ -43,11 +162,12 @@ APP_TABLES = (
 CHECKPOINT_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes")
 
 # Test users, re-created before every DB test: (email, role, api_key)
+# (keys are padded to the 32-character minimum that new_key_hash() enforces)
 TEST_USERS = [
-    ("requester@averon.test", "REQUESTER", "test-key-requester"),
-    ("requester2@averon.test", "REQUESTER", "test-key-requester2"),
-    ("manager@averon.test", "MANAGER", "test-key-manager"),
-    ("finance@averon.test", "FINANCE", "test-key-finance"),
+    ("requester@averon.test", "REQUESTER", "test-key-requester".ljust(40, "x")),
+    ("requester2@averon.test", "REQUESTER", "test-key-requester2".ljust(40, "x")),
+    ("manager@averon.test", "MANAGER", "test-key-manager".ljust(40, "x")),
+    ("finance@averon.test", "FINANCE", "test-key-finance".ljust(40, "x")),
 ]
 TEST_KEYS = {email.split("@")[0].upper(): key for email, _, key in TEST_USERS}
 
@@ -55,19 +175,6 @@ TEST_KEYS = {email.split("@")[0].upper(): key for email, _, key in TEST_USERS}
 def auth(who: str) -> dict:
     """Authorization header for a test user: REQUESTER, REQUESTER2, MANAGER or FINANCE."""
     return {"Authorization": f"Bearer {TEST_KEYS[who]}"}
-
-
-@pytest.fixture(autouse=True)
-def _no_real_llm_calls(monkeypatch):
-    """
-    Safety net for EVERY test: a real LLM network call fails the test immediately.
-    Tests that exercise the gateway patch averon.llm.gateway.acompletion themselves,
-    which replaces this guard for the duration of that test.
-    """
-    async def blocked(*args, **kwargs):
-        raise AssertionError("A test tried to call a real LLM. Fake the gateway instead.")
-
-    monkeypatch.setattr("averon.llm.gateway.acompletion", blocked)
 
 
 @pytest.fixture(scope="session")
