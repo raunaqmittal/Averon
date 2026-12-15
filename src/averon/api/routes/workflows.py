@@ -2,8 +2,11 @@
 Workflow API routes.
 
 POST  /api/v1/workflows               Submit new procurement request → 202 + workflow_id
+GET   /api/v1/workflows               List workflows (paged, optional status filter)
+GET   /api/v1/workflows/stats         Counts and averages — reviewers only
 GET   /api/v1/workflows/{id}          Full ProcurementDecisionPacket
 GET   /api/v1/workflows/{id}/status   Lightweight status check
+GET   /api/v1/workflows/{id}/trace    Tool steps + audit timeline (redacted)
 
 Status and results are read from the workflow_runs table (durable), not from memory.
 
@@ -13,14 +16,15 @@ reviewers (MANAGER / FINANCE / ADMIN) see all of them.
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
 
-from averon.api.dependencies import AppSettings, CurrentUser, Graph
+from averon.api.dependencies import AppSettings, CurrentUser, Graph, Reviewer
 from averon.api.middleware import REVIEWER_ROLES, User, current_user
 from averon.db import workflow_store as store
 from averon.orchestration.runner import run_workflow
+from averon.schemas.decision import WorkflowStatus
 from averon.schemas.request import WorkflowRequest
 
 # Auth is on the ROUTER: every route added here needs a valid API key by default.
@@ -84,6 +88,39 @@ async def submit_workflow(
         "message": "Workflow started. Poll /status for updates.",
         "submitted_at": datetime.utcnow().isoformat(),
     }
+
+
+# The two fixed GET paths are declared BEFORE /{workflow_id}, so "stats" is never
+# read as a workflow id.
+
+@router.get("")
+async def list_workflows(
+    user: CurrentUser,
+    status: WorkflowStatus | Literal["RUNNING"] | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict:
+    """One page of workflows, newest first. A REQUESTER gets only their own."""
+    owner = None if user.role in REVIEWER_ROLES else user.id
+    return await store.list_runs(owner, status, limit, offset)
+
+
+@router.get("/stats")
+async def workflow_stats(user: Reviewer) -> dict:
+    """Counts by status and tier, average ERS and latency, total tokens. Reviewers only."""
+    return await store.get_stats()
+
+
+@router.get("/{workflow_id}/trace")
+async def get_workflow_trace(workflow_id: uuid.UUID, user: CurrentUser) -> dict:
+    """
+    Tool steps and audit timeline of one workflow, oldest first (same access as detail).
+    Only reviewers get the cost center's budget figures.
+    """
+    run = await _visible_run(workflow_id, user)
+    return await store.get_trace(
+        str(workflow_id), run["status"], reviewer=user.role in REVIEWER_ROLES
+    )
 
 
 @router.get("/{workflow_id}/status")

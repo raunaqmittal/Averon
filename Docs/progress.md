@@ -4,21 +4,21 @@
 
 ---
 
-## Current State — Hardening Roadmap (Steps 0–11 of 17 complete)
+## Current State — Hardening Roadmap (Steps 0–13 of 17 complete)
 
 The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap is fixing this, one step at a time, with tests against a real Postgres.
 
 ### Verified now (2026-12-15)
 
 ```
-uv run pytest tests/ -q                           ✅  422 passed  (150 unit · 28 integration · 165 workflow · 79 security)
+uv run pytest tests/ -q                           ✅  453 passed  (150 unit · 28 integration · 165 workflow · 110 security)
 uv run ruff check src/ tests/ evals/ scripts/     ✅  All checks passed
 uv run mypy src/averon/ --ignore-missing-imports  ✅  Success: no issues found in 59 source files
 ```
 
 Integration, workflow and security tests run the real app, graph, checkpointer, tools and SQL against a local `pgvector/pgvector:pg16` database (`averon_test`, port 5433). Only three external services are faked: the LLM (`FakeGateway`), the embedding API (`FakeEmbeddingProvider`) and the FX HTTP call (pinned rate).
 
-A network guard (`evals/network_guard.py`, installed by `tests/conftest.py` and by the offline eval scripts) allows connections to this machine only. It blocks name lookups, Python socket connects and the Windows proactor path, and fails the test on any attempt — including one the application swallowed. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows; not yet run on Linux CI.
+A network guard (`evals/network_guard.py`, installed by `tests/conftest.py` and by the offline eval scripts) allows connections to this machine only. It blocks name lookups, Python socket connects and the Windows proactor path, and fails the test on any attempt — including one the application swallowed. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows and on Linux (GitHub Actions run #16).
 
 **Not verified:** any real LLM call, anything on Neon, the deployed stack, the frontend against the new API.
 
@@ -38,6 +38,8 @@ A network guard (`evals/network_guard.py`, installed by `tests/conftest.py` and 
 | 9 | Full-text leg matches any query word (`websearch_to_tsquery` with OR); CRAG grades all chunks in one LLM call; policy-conflict rule in pure Python (a request citing a version or amount found only in superseded policy); query embeddings use the query task type; `policy_citations` filled; migration `004_hnsw_index.sql` | A $380 request citing `v1.8` or `$3,500` → conflict, Tier 2; Scenarios 1–2 not flagged; one grading call per workflow |
 | 10 | Vendor registry seeded from `preferred_vendors.csv` (one source for the database and the retrieved policy); `budget_guide.md` ingested; per-user rate limit (5/hour, 20/day → 429); prompt-injection screening with the guard model before extraction | Sixth submit in an hour → 429, other users unaffected; flagged or unscreened request is never Tier 0 |
 | 11 | `evals/run_eval.py` rewritten (real case schema and routes, never approves, ERS `NOT_CHECKED` at the pause, duplicate case reuses the Idempotency-Key); `evals/ablations.py` rewritten (text / vector / hybrid retrieval; none / deterministic / full verification on planted faults, each on a fresh database); shared `evals/offline.py` + `evals/network_guard.py`; Tier 0 restricted to `PREFERRED` vendors | Offline ProcureBench 32/35 (PB-28, PB-29, PB-34 documented); verification ablation — **measured:** 3 real-workflow faults, all auto-approved with no verification, 1 with deterministic-only, 0 with full; **wiring only:** 2 checks (scripted verdict, simulated outage) pass, blocked only with full verification |
+| 12 | CI: `pgvector` Postgres service on `localhost:5433`, every suite with `-m "not live"`, lint of `evals/` and `scripts/`, offline ProcureBench gate, report uploaded as an artifact | GitHub Actions run #16 on commit `1e344b3`: both jobs green, one artifact; local Linux container 419 passed, 3 Windows-only skips |
+| 13 | Read endpoints: `GET /workflows` (paged, status filter; requesters see only their own), `GET /workflows/stats` (reviewers), `GET /workflows/{id}/trace` (tool steps + audit timeline; only allow-listed fields of the expected type, no free text; budget figures for reviewers only), real `GET /approvals/pending` (same authority rules as deciding), `GET /documents` (metadata only) | A late budget failure shows "Insufficient budget in IT-HARDWARE for $504.00"; a planted raw exception, an unlisted field, an unknown tool and an unknown event all come back empty or generic; a requester sees only `cost_center` and `available_usd` of a budget check; a manager's inbox omits finance-level and own requests |
 
 ### Step 11 results (offline — 2026-12-15)
 
@@ -98,11 +100,11 @@ Run with `uv run python evals/run_eval.py` and `uv run python evals/ablations.py
 | 🟠 | **Multi-currency purchases over $2,000 are not sent to Tier 2.** Procurement Policy v2.1 §2 requires it; the risk engine takes no currency input, so a foreign-currency purchase between $2,000 and $5,000 from a registered vendor needs only a manager. PB-29's Tier 1 expectation conflicts with this rule. | not scheduled |
 | 🟠 | ProcureBench and the ablations have run offline only; the `--api-url` mode of `run_eval.py` is written but not exercised. ERS cannot be checked for workflows paused for approval (no API field). | 13 / 16 |
 | 🟡 | `evals/reports/*.json` is git-ignored, so the generated reports are local files. `enterprise_vendors.max_auto_usd` is stored but not used by the risk engine. | not scheduled |
-| 🟠 | CI (`.github/workflows/ci.yml`) now has a `pgvector` Postgres service on `localhost:5433`, runs all suites with `-m "not live"`, lints `evals/` and `scripts/`, runs the offline ProcureBench gate and uploads its report. Verified only in a local Linux Python 3.13 container (419 passed, 3 Windows-only skips, benchmark 32/35, 0 blocked network attempts); it has not run on GitHub Actions yet because nothing is pushed. | 12 |
-| 🟠 | `GET /approvals/pending` returns an empty list; `documents.py` has no routes; `tools/notifier.py` is a stub. | 13 |
+| 🟡 | The CI benchmark gate runs `run_eval.py` only; `ablations.py` is not run in CI (about three minutes; one path is covered by a test). | not scheduled |
+| 🟡 | `tools/notifier.py` is a stub, and documents can only be ingested with `scripts/ingest.py` (no upload route). The trace shows a tool's failure message only if it matches the allow-list in `workflow_store.py`; a test produces every real tool message, so a reworded one fails that test. A new tool or audit event shows no details in the trace until it is added to the field allow-lists there. The requester's detail packet can still show the available budget amount in a verification flag. | not scheduled |
 | 🟠 | Frontend sends no auth header and does not handle `AWAITING_CLARIFICATION` (the status page would poll forever). | 14 |
-| 🟡 | Budget reservations are never released or converted to spend (no PO cancel/fulfil flow); pending approvals never expire although `expires_at` is stored. | not scheduled |
-| 🟡 | A late budget failure ends as plain `FAILED`; the reason is stored but not returned by the API. | 13 |
+| 🟡 | Budget reservations are never released or converted to spend (no PO cancel/fulfil flow). | not scheduled |
+| 🟠 | **Approval expiry is not enforced.** `expires_at` (48 hours) is stored and shown in the reviewer inbox, but a request can still be approved after it, the inbox does not hide it, and nothing sets `EXPIRED`. Procurement Policy v2.1 §2 says such a request is auto-rejected. The PO step still re-checks budget and vendor status, so the gap is a late approval, not an unchecked purchase. | not scheduled |
 | 🟡 | Token count excludes the grounding verifier call. Each workflow now makes up to six LLM calls (guard, extraction, plan, grading, synthesis, verification). | 16 |
 | 🟡 | `recover_runs()` assumes a single app instance (correct for Render's one worker). | not scheduled |
 | 🟡 | `Dockerfile` hardcodes port 8000; `.env.example` has stale `LANGFUSE_*` vars and no `CORS_ALLOWED_ORIGINS`; dev CORS combines `*` with credentials; embedding model name is hardcoded; `text-embedding-004` / `gemini-2.0-flash-lite` availability not re-confirmed. | 15 |
@@ -112,8 +114,6 @@ Run with `uv run python evals/run_eval.py` and `uv run python evals/ablations.py
 
 | Step | Work |
 |---|---|
-| 12 | CI with a Postgres service and all suites |
-| 13 | Read endpoints for the UI (list, detail with trace, pending, analytics, documents) |
 | 14 | Frontend rebuild |
 | 15 | Dockerfile / render / env fixes; load and memory test |
 | 16 | Deploy, smoke test, live ProcureBench |
@@ -448,9 +448,9 @@ These numbers are kept for the record. The current snapshot and the open issue l
 | `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification`, `test_verification_step8` | 150 | nothing |
 | `tests/integration/` | `test_db_setup`, `test_startup`, `test_purchase_orders` | 28 | local Postgres |
 | `tests/workflow/` | `test_graph_execution`, `test_approval_flow`, `test_persistence`, `test_budget_and_edits`, `test_verification_flow`, `test_retrieval`, `test_limits_and_guard`, `test_evals` | 165 | local Postgres |
-| `tests/security/` | `test_auth`, `test_network_guard` | 79 | local Postgres |
+| `tests/security/` | `test_auth`, `test_network_guard`, `test_read_endpoints` | 110 | local Postgres |
 | `tests/fault_injection/` | — | 0 | (planned) |
-| **Total** | | **422** | |
+| **Total** | | **453** | |
 
 Existing tests changed during hardening (none were loosened):
 - `test_planner.py` — all tests now build a real `LLMGateway` and fake only the network call.

@@ -6,6 +6,7 @@ Approval service — durable records of approval requests and reviewer decisions
                   approving at the same moment cannot both succeed. Also checks WHO is
                   deciding: their role must cover the request, and it may not be their own.
   decided()       the stored decision, used to finish a workflow after a crash
+  pending_for()   the reviewer inbox: open requests this reviewer may decide
 
 Every state change is recorded in audit_logs (append-only).
 """
@@ -152,3 +153,32 @@ class ApprovalService:
             return None
         return {"decision": row[0], "reviewer_note": row[1], "edited_args": row[2],
                 "reviewer_id": str(row[3]) if row[3] else None}
+
+    async def pending_for(self, reviewer: dict) -> list[dict]:
+        """
+        Open requests this reviewer may decide, oldest first — the same two rules as
+        decide(): their role must cover the request, and it may not be their own.
+        """
+        roles = [need for need, allowed in ALLOWED_REVIEWERS.items() if reviewer["role"] in allowed]
+        async with get_connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT a.workflow_id, a.required_role, w.risk_tier, a.proposed_args,
+                       a.risk_reasons, a.created_at, a.expires_at
+                FROM approval_requests a
+                JOIN workflow_runs w ON w.id = a.workflow_id
+                WHERE a.status = 'PENDING' AND w.status = 'AWAITING_APPROVAL'
+                  AND a.required_role = ANY(%s)
+                  AND w.user_id IS DISTINCT FROM %s::uuid
+                ORDER BY a.created_at, a.id
+                """,
+                (roles, reviewer["id"]),
+            )
+            rows = await cur.fetchall()
+        return [
+            {"workflow_id": str(r[0]), "required_role": r[1], "risk_tier": r[2],
+             "vendor_name": r[3].get("vendor_name"), "cost_center": r[3].get("cost_center"),
+             "amount_usd": r[3].get("amount_usd"), "risk_reasons": r[4] or [],
+             "requested_at": r[5].isoformat(), "expires_at": r[6].isoformat()}
+            for r in rows
+        ]

@@ -39,7 +39,7 @@ Never trade essential security, validation, reliability or test coverage for few
 | Layer | Technology | Current Implementation Status |
 |---|---|---|
 | Language | Python 3.13.6 · uv 0.11.6 | Active (`src/averon/` src-layout) |
-| Backend | FastAPI + Uvicorn | Implemented (`health`, `workflows`, `approvals`; `documents` placeholder). Status/results read from `workflow_runs` |
+| Backend | FastAPI + Uvicorn | Implemented (`health`, `workflows` incl. list / stats / trace, `approvals` incl. reviewer inbox, `documents` list). Status/results read from `workflow_runs`; the trace returns only allow-listed fields and never stored exception text |
 | Agent Orchestration | LangGraph 1.x | Working end to end (`state.py`, `nodes.py`, `graph.py`, `runner.py`); Postgres checkpointer attached via `app.state.graph` |
 | Tracing & Observability | LangSmith | Wired in `src/averon/llm/gateway.py` via conditional `@traceable` (`LANGSMITH_TRACING=true`) |
 | LLM Routing | LiteLLM SDK | Implemented in `LLMGateway` (Groq primary/fallback, Gemini verifier, retry/backoff) |
@@ -123,9 +123,9 @@ Employee submits a natural-language purchase request. The agent:
 
 ## Implementation Status & Known Verification State
 
-**Hardening roadmap Steps 0–11 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
+**Hardening roadmap Steps 0–13 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
 
-**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **422 tests pass** (150 unit, 28 integration, 165 workflow, 79 security); `ruff` clean; `mypy` 0 errors.
+**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **453 tests pass** (150 unit, 28 integration, 165 workflow, 110 security); `ruff` clean; `mypy` 0 errors.
 
 | Roadmap step | What it delivered | Status |
 |---|---|---|
@@ -141,8 +141,9 @@ Employee submits a natural-language purchase request. The agent:
 | 9 | Retrieval: any-word full-text leg, one batched CRAG call, pure-Python policy-conflict rule, citations in the packet, HNSW index (migration 004) | ✅ Done |
 | 10 | Vendor registry seeded from `preferred_vendors.csv`; budget guide ingested; per-user rate limit (429); prompt-injection screening | ✅ Done |
 | 11 | ProcureBench runner + retrieval/verification ablations runnable offline; Tier 0 restricted to `PREFERRED` vendors (policy v2.1); network guard shared with the evals | ✅ Done |
-| 12 | CI runs every suite against a Postgres service, lints `evals/` + `scripts/`, runs the offline ProcureBench gate and uploads its report. Verified in a local Linux container (419 passed, 3 Windows-only skips); not yet run on GitHub (nothing pushed) | ✅ Done locally |
-| 13–14 | Read endpoints for the UI; frontend rebuild | ⏳ Pending |
+| 12 | CI runs every suite against a Postgres service, lints `evals/` + `scripts/`, runs the offline ProcureBench gate and uploads its report. GitHub Actions run #16 on commit `1e344b3`: both jobs green, report artifact uploaded | ✅ Done |
+| 13 | Read endpoints for the UI: workflow list, stats, allow-listed trace (budget figures for reviewers only), reviewer inbox, document list | ✅ Done |
+| 14 | Frontend rebuild | ⏳ Next |
 | 15–17 | Docker/deploy fixes, deployment, final docs | ⏳ Pending |
 
 **Still true — do not assume otherwise:**
@@ -150,7 +151,7 @@ Employee submits a natural-language purchase request. The agent:
 - Retrieval quality with real embeddings and a real grader is unmeasured, and the guard model's real reply format is unverified (both read conservatively; Steps 11 / 16).
 - No real LLM call has been made by the new code paths; nothing is deployed; migrations 002–004 are not on Neon and no users are seeded there.
 - The frontend sends no API key (every call returns 401) and does not know the `AWAITING_CLARIFICATION` status (Step 14).
-- Tests must never reach any external service. `tests/conftest.py` installs the network guard from `evals/network_guard.py` (localhost only) that fails a test on any outside connection attempt, even a swallowed one; the offline eval scripts install the same guard. Fake the gateway (`FakeGateway`) instead. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows; not yet run on Linux CI.
+- Tests must never reach any external service. `tests/conftest.py` installs the network guard from `evals/network_guard.py` (localhost only) that fails a test on any outside connection attempt, even a swallowed one; the offline eval scripts install the same guard. Fake the gateway (`FakeGateway`) instead. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows and on Linux (GitHub Actions run #16).
 
 ## Common Commands
 ```bash
@@ -169,7 +170,7 @@ npm run dev
 
 # Tests need a local pgvector Postgres on port 5433 (integration + workflow suites):
 #   PowerShell: $env:AVERON_DB_PORT = "5433"; docker compose up db -d
-uv run pytest tests/ -v          # all 422 tests
+uv run pytest tests/ -v          # all 453 tests
 
 # Unit tests only (no database needed)
 uv run pytest tests/unit/ -v

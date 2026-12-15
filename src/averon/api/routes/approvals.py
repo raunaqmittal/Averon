@@ -3,7 +3,7 @@ Approval API routes — reviewers only (MANAGER / FINANCE / ADMIN).
 
 POST  /api/v1/approvals/{workflow_id}/approve   Approve (or edit quantity & approve)
 POST  /api/v1/approvals/{workflow_id}/reject    Reject with reason
-GET   /api/v1/approvals/pending                 Reviewer inbox (placeholder)
+GET   /api/v1/approvals/pending                 Reviewer inbox: requests you may decide
 
 Responses: 401 no/invalid key · 403 role may not decide this request (or it is your own)
            409 workflow is not awaiting approval · 400 invalid decision
@@ -17,7 +17,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from averon.api.dependencies import AppSettings, Graph, Reviewer
 from averon.api.middleware import User, reviewer
-from averon.approval.approval_service import NotAuthorizedError, NotAwaitingApprovalError
+from averon.approval.approval_service import (
+    ApprovalService,
+    NotAuthorizedError,
+    NotAwaitingApprovalError,
+)
 from averon.orchestration.graph import validate_decision
 from averon.orchestration.runner import apply_decision
 
@@ -67,8 +71,8 @@ async def _decide(graph, workflow_id: uuid.UUID, decision: dict, user: User) -> 
 
 @router.get("/pending")
 async def list_pending_approvals(settings: AppSettings, user: Reviewer) -> dict:
-    """Reviewer inbox. Placeholder until the read endpoints are built (roadmap Step 13)."""
-    return {"message": "Pass workflow_id directly to /approve or /reject", "pending": []}
+    """Reviewer inbox: open requests this reviewer's role may decide, minus their own."""
+    return {"pending": await ApprovalService().pending_for(asdict(user))}
 
 
 @router.post("/{workflow_id}/approve", status_code=200)

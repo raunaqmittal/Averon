@@ -1,20 +1,24 @@
 """
-Document management routes — Phase 1 implementation.
+Document routes.
 
-POST   /api/v1/documents/ingest  Admin: ingest a policy document (ADMIN role only)
-GET    /api/v1/documents         List all knowledge documents with status
+GET    /api/v1/documents         List the policy documents (metadata only)
+
+Uploading a document through the API is not implemented (use scripts/ingest.py).
 """
 
 from fastapi import APIRouter, Depends
 
 from averon.api.middleware import current_user
+from averon.retrieval.store import HybridSearchStore
 
-# No routes yet. Auth is already on the router so any route added later is protected.
+# Auth is on the ROUTER: every route added here needs a valid API key by default.
 router = APIRouter(
     prefix="/documents", tags=["Documents"], dependencies=[Depends(current_user)]
 )
 
-# ---------------------------------------------------------------------------
-# Phase 1: Full implementation
-# ---------------------------------------------------------------------------
+
+@router.get("")
+async def list_documents() -> dict:
+    """Policy documents with version and status. No document text is returned."""
+    return {"documents": await HybridSearchStore().list_documents()}
 

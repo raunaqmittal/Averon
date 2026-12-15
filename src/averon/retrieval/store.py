@@ -303,3 +303,23 @@ class HybridSearchStore:
                     )
                 found[term] = {row[0] for row in await cur.fetchall()}
         return found
+
+    async def list_documents(self) -> list[dict]:
+        """Metadata of every policy document (no text, no file paths), newest version first."""
+        async with get_connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT kd.doc_key, kd.title, kd.doc_type, kd.version, kd.status,
+                       kd.effective_date, COUNT(dc.id)
+                FROM knowledge_documents kd
+                LEFT JOIN document_chunks dc ON dc.document_id = kd.id
+                GROUP BY kd.id
+                ORDER BY kd.doc_key, kd.version DESC
+                """
+            )
+            rows = await cur.fetchall()
+        return [
+            {"doc_key": r[0], "title": r[1], "doc_type": r[2], "version": r[3], "status": r[4],
+             "effective_date": r[5].isoformat() if r[5] else None, "chunks": r[6]}
+            for r in rows
+        ]
