@@ -158,13 +158,19 @@ class ApprovalService:
         """
         Open requests this reviewer may decide, oldest first — the same two rules as
         decide(): their role must cover the request, and it may not be their own.
+
+        What is being bought comes from the stored structured extraction (never the raw
+        request text). The item description is extracted text, so it is cut to 200 characters.
         """
         roles = [need for need, allowed in ALLOWED_REVIEWERS.items() if reviewer["role"] in allowed]
         async with get_connection() as conn, conn.cursor() as cur:
             await cur.execute(
                 """
                 SELECT a.workflow_id, a.required_role, w.risk_tier, a.proposed_args,
-                       a.risk_reasons, a.created_at, a.expires_at
+                       a.risk_reasons, a.created_at, a.expires_at,
+                       left(w.extracted_json->>'item_description', 200),
+                       w.extracted_json->'quantity', w.extracted_json->'unit_price',
+                       w.extracted_json->>'currency'
                 FROM approval_requests a
                 JOIN workflow_runs w ON w.id = a.workflow_id
                 WHERE a.status = 'PENDING' AND w.status = 'AWAITING_APPROVAL'
@@ -179,6 +185,7 @@ class ApprovalService:
             {"workflow_id": str(r[0]), "required_role": r[1], "risk_tier": r[2],
              "vendor_name": r[3].get("vendor_name"), "cost_center": r[3].get("cost_center"),
              "amount_usd": r[3].get("amount_usd"), "risk_reasons": r[4] or [],
+             "item_description": r[7], "quantity": r[8], "unit_price": r[9], "currency": r[10],
              "requested_at": r[5].isoformat(), "expires_at": r[6].isoformat()}
             for r in rows
         ]

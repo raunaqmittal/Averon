@@ -26,6 +26,8 @@ interface Packet {
   ers?: ERS;
   degraded_tools?: string[];
   failed_tools?: string[];
+  missing_fields?: string[];
+  clarification_questions?: string[];
   created_at?: string;
   [key: string]: unknown;
 }
@@ -68,6 +70,7 @@ export default function DecisionPacket({ packet }: Props) {
     REJECTED: "chip-rejected",
     FAILED: "chip-rejected",
     AWAITING_APPROVAL: "chip-waiting",
+    AWAITING_CLARIFICATION: "chip-waiting",
   }[p.status] ?? "chip-running";
 
   const tierClass = {
@@ -81,7 +84,7 @@ export default function DecisionPacket({ packet }: Props) {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
         <h2 style={{ margin: 0 }}>Decision Packet</h2>
         <div style={{ display: "flex", gap: 8 }}>
-          <span className={`chip ${statusClass}`}>{p.status}</span>
+          <span className={`chip ${statusClass}`}>{p.status.replace(/_/g, " ")}</span>
           {p.risk_tier && <span className={`chip ${tierClass}`}>{p.risk_tier?.replace("_", " ")}</span>}
         </div>
       </div>
@@ -96,6 +99,19 @@ export default function DecisionPacket({ packet }: Props) {
         <Field label="Total (USD)" value={p.total_usd ? `$${p.total_usd.toFixed(2)}` : null} />
         <Field label="Cost Center" value={p.cost_center} />
       </section>
+
+      {/* Clarification — shown only when the API returned something to clarify */}
+      {((p.missing_fields ?? []).length > 0 || (p.clarification_questions ?? []).length > 0) && (
+        <section style={{ marginBottom: 20, padding: 12, background: "#fef3c7", borderRadius: 8 }}>
+          <Field label="Missing details"
+                 value={(p.missing_fields ?? []).map((f) => f.replace(/_/g, " ")).join(", ")} />
+          {(p.clarification_questions ?? []).length > 0 && (
+            <ul style={{ paddingLeft: 20, fontSize: 13, color: "#374151" }}>
+              {(p.clarification_questions ?? []).map((q, i) => <li key={i}>{q}</li>)}
+            </ul>
+          )}
+        </section>
+      )}
 
       {/* Decision */}
       <section style={{ marginBottom: 20 }}>

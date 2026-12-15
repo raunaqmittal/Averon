@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { submitWorkflow } from "../api/client";
+import { errorMessage, submitWorkflow } from "../api/client";
 
 // Demo scenarios for quick testing
 const DEMOS = [
@@ -36,10 +36,11 @@ export default function SubmitPage({ onSubmitted }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const res = await submitWorkflow(text, dept);
-      onSubmitted(res.workflow_id);
+      // A retry of the same form reuses its Idempotency-Key (see client.ts), so a
+      // double click or a retry after a network error cannot create two requests.
+      onSubmitted(await submitWorkflow(text, dept));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Submission failed");
+      setError(errorMessage(err)); // includes the rate-limit message (429)
     } finally {
       setLoading(false);
     }

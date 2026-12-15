@@ -4,14 +4,14 @@
 
 ---
 
-## Current State — Hardening Roadmap (Steps 0–13 of 17 complete)
+## Current State — Hardening Roadmap (Steps 0–14 of 17 complete)
 
 The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap is fixing this, one step at a time, with tests against a real Postgres.
 
 ### Verified now (2026-12-15)
 
 ```
-uv run pytest tests/ -q                           ✅  453 passed  (150 unit · 28 integration · 165 workflow · 110 security)
+uv run pytest tests/ -q                           ✅  454 passed  (150 unit · 28 integration · 165 workflow · 111 security)
 uv run ruff check src/ tests/ evals/ scripts/     ✅  All checks passed
 uv run mypy src/averon/ --ignore-missing-imports  ✅  Success: no issues found in 59 source files
 ```
@@ -40,6 +40,7 @@ A network guard (`evals/network_guard.py`, installed by `tests/conftest.py` and 
 | 11 | `evals/run_eval.py` rewritten (real case schema and routes, never approves, ERS `NOT_CHECKED` at the pause, duplicate case reuses the Idempotency-Key); `evals/ablations.py` rewritten (text / vector / hybrid retrieval; none / deterministic / full verification on planted faults, each on a fresh database); shared `evals/offline.py` + `evals/network_guard.py`; Tier 0 restricted to `PREFERRED` vendors | Offline ProcureBench 32/35 (PB-28, PB-29, PB-34 documented); verification ablation — **measured:** 3 real-workflow faults, all auto-approved with no verification, 1 with deterministic-only, 0 with full; **wiring only:** 2 checks (scripted verdict, simulated outage) pass, blocked only with full verification |
 | 12 | CI: `pgvector` Postgres service on `localhost:5433`, every suite with `-m "not live"`, lint of `evals/` and `scripts/`, offline ProcureBench gate, report uploaded as an artifact | GitHub Actions run #16 on commit `1e344b3`: both jobs green, one artifact; local Linux container 419 passed, 3 Windows-only skips |
 | 13 | Read endpoints: `GET /workflows` (paged, status filter; requesters see only their own), `GET /workflows/stats` (reviewers), `GET /workflows/{id}/trace` (tool steps + audit timeline; only allow-listed fields of the expected type, no free text; budget figures for reviewers only), real `GET /approvals/pending` (same authority rules as deciding), `GET /documents` (metadata only) | A late budget failure shows "Insufficient budget in IT-HARDWARE for $504.00"; a planted raw exception, an unlisted field, an unknown tool and an unknown event all come back empty or generic; a requester sees only `cost_center` and `available_usd` of a budget check; a manager's inbox omits finance-level and own requests |
+| 14 | Frontend rebuild: API-key sign-in (`sessionStorage`), role-based navigation, submit with one Idempotency-Key per form, request list and detail with trace, reviewer inbox and decision page, statistics, policies; polling only while `RUNNING`; safe error messages. Reviewer inbox also returns item, quantity, unit price and currency. Vite 7.3.8, Vitest 4.1.12; CI frontend job on Node 24 with `npm ci`, `npm test`, `npm run build` | 22 Vitest tests of the API client pass; production build passes; `npm audit` 0 vulnerabilities; a requester gets 403 on the inbox. Not yet run against a live backend |
 
 ### Step 11 results (offline — 2026-12-15)
 
@@ -87,7 +88,8 @@ Run with `uv run python evals/run_eval.py` and `uv run python evals/ablations.py
 | Severity | Issue | Roadmap step |
 |---|---|---|
 | 🔴 | Migrations `002_persistence.sql` and `003_auth.sql` are not applied to Neon, and no users are seeded there. | 16 (before deploy) |
-| 🔴 | The frontend sends no API key, so every call it makes now returns 401. | 14 |
+| 🟠 | The rebuilt frontend (Step 14) has been built and its API client unit-tested (22 Vitest tests), but it has never been run against a live backend: page rendering, navigation and polling are unverified by any test. | 14 / 16 |
+| 🟡 | Frontend tooling is Vite 7.3.8 and Vitest 4.1.12 (`npm audit`: 0 vulnerabilities). npm 10.9.3 crashes with an internal error when ADDING Vitest 4 to the lockfile, so the lockfile was written once with npm 11.21.3; `npm ci` and `npm install` from that lockfile work with npm 10.9.3. A future dependency change may hit the same npm bug. | not scheduled |
 | 🟠 | Retrieval is tested with word-hash embeddings and a scripted grader only (also in the Step 11 ablation): real embedding quality and real CRAG grades are unmeasured. The HNSW index exists but the search SQL ranks every chunk, so Postgres will not use it until the query is restructured (irrelevant at ~60 chunks). | 16 |
 | 🟠 | The conflict rule matches text exactly: a request amount that happens to appear only in a superseded document (not a threshold) would also be flagged, and a reworded reference ("the old policy") is not caught. | not scheduled |
 | 🟠 | The guard model's real reply format is unverified. Replies are read conservatively (`BENIGN`/`SAFE` or a score below 0.5 = clean; anything not understood = unscreened → human review), so a format mismatch would send every small purchase to a human rather than let anything through. | 16 |
@@ -102,7 +104,7 @@ Run with `uv run python evals/run_eval.py` and `uv run python evals/ablations.py
 | 🟡 | `evals/reports/*.json` is git-ignored, so the generated reports are local files. `enterprise_vendors.max_auto_usd` is stored but not used by the risk engine. | not scheduled |
 | 🟡 | The CI benchmark gate runs `run_eval.py` only; `ablations.py` is not run in CI (about three minutes; one path is covered by a test). | not scheduled |
 | 🟡 | `tools/notifier.py` is a stub, and documents can only be ingested with `scripts/ingest.py` (no upload route). The trace shows a tool's failure message only if it matches the allow-list in `workflow_store.py`; a test produces every real tool message, so a reworded one fails that test. A new tool or audit event shows no details in the trace until it is added to the field allow-lists there. The requester's detail packet can still show the available budget amount in a verification flag. | not scheduled |
-| 🟠 | Frontend sends no auth header and does not handle `AWAITING_CLARIFICATION` (the status page would poll forever). | 14 |
+| 🟡 | Frontend limits: the user's role is detected by probing the reviewer inbox (no "who am I" endpoint), so the UI cannot show the e-mail or tell manager from finance; a clarification cannot be answered in place (submit a new request); the API key lives in `sessionStorage` for the tab's lifetime. | not scheduled |
 | 🟡 | Budget reservations are never released or converted to spend (no PO cancel/fulfil flow). | not scheduled |
 | 🟠 | **Approval expiry is not enforced.** `expires_at` (48 hours) is stored and shown in the reviewer inbox, but a request can still be approved after it, the inbox does not hide it, and nothing sets `EXPIRED`. Procurement Policy v2.1 §2 says such a request is auto-rejected. The PO step still re-checks budget and vendor status, so the gap is a late approval, not an unchecked purchase. | not scheduled |
 | 🟡 | Token count excludes the grounding verifier call. Each workflow now makes up to six LLM calls (guard, extraction, plan, grading, synthesis, verification). | 16 |
@@ -114,7 +116,6 @@ Run with `uv run python evals/run_eval.py` and `uv run python evals/ablations.py
 
 | Step | Work |
 |---|---|
-| 14 | Frontend rebuild |
 | 15 | Dockerfile / render / env fixes; load and memory test |
 | 16 | Deploy, smoke test, live ProcureBench |
 | 17 | Final documentation pass |
@@ -448,9 +449,9 @@ These numbers are kept for the record. The current snapshot and the open issue l
 | `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification`, `test_verification_step8` | 150 | nothing |
 | `tests/integration/` | `test_db_setup`, `test_startup`, `test_purchase_orders` | 28 | local Postgres |
 | `tests/workflow/` | `test_graph_execution`, `test_approval_flow`, `test_persistence`, `test_budget_and_edits`, `test_verification_flow`, `test_retrieval`, `test_limits_and_guard`, `test_evals` | 165 | local Postgres |
-| `tests/security/` | `test_auth`, `test_network_guard`, `test_read_endpoints` | 110 | local Postgres |
+| `tests/security/` | `test_auth`, `test_network_guard`, `test_read_endpoints` | 111 | local Postgres |
 | `tests/fault_injection/` | — | 0 | (planned) |
-| **Total** | | **453** | |
+| **Total** | | **454** | |
 
 Existing tests changed during hardening (none were loosened):
 - `test_planner.py` — all tests now build a real `LLMGateway` and fake only the network call.

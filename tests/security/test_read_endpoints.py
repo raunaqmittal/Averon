@@ -390,6 +390,7 @@ async def test_inbox_shows_only_what_this_reviewer_may_decide(
         "vendor_name": "Dell Technologies", "cost_center": "IT-HARDWARE",
         "amount_usd": "6000.00",
         "risk_reasons": ["Total $6,000.00 exceeds Tier 1 limit $5,000"],
+        "item_description": "laptops", "quantity": 5.0, "unit_price": 1200.0, "currency": "USD",
         "requested_at": "", "expires_at": "",
     }
 
@@ -401,6 +402,38 @@ async def test_inbox_shows_only_what_this_reviewer_may_decide(
 
     forbidden = await client.get("/api/v1/approvals/pending", headers=auth("REQUESTER"))
     _assert_safe_error(forbidden, 403, "FORBIDDEN")
+
+
+async def test_inbox_shows_what_is_being_bought_but_not_the_request_text(
+        app, policies, fakes, client, clean_db):
+    """Reviewers see the structured purchase (item, quantity, unit price, currency) from
+    the stored extraction — never the raw request, and a runaway description is cut."""
+    await _submit(client, fakes, KEYBOARDS, "REQUESTER")                     # → MANAGER level
+    await _submit(client, fakes, extracted(item_description="laptop " * 100, quantity=5,
+                                           unit_price=1200.0), "REQUESTER")   # → FINANCE level
+
+    manager = await client.get("/api/v1/approvals/pending", headers=auth("MANAGER"))
+    [keyboards] = manager.json()["pending"]
+    assert (keyboards["item_description"], keyboards["quantity"], keyboards["unit_price"],
+            keyboards["currency"]) == ("keyboards", 6.0, 84.0, "USD")
+
+    finance = await client.get("/api/v1/approvals/pending", headers=auth("FINANCE"))
+    assert [item["quantity"] for item in finance.json()["pending"]] == [6.0, 5.0]
+    assert len(finance.json()["pending"][1]["item_description"]) == 200    # cut, not the full text
+
+    assert set(keyboards) == {
+        "workflow_id", "required_role", "risk_tier", "vendor_name", "cost_center", "amount_usd",
+        "risk_reasons", "requested_at", "expires_at",
+        "item_description", "quantity", "unit_price", "currency",
+    }
+    for resp in (manager, finance):
+        for hidden in ("synthetic request", "raw_request", "request_text", "reviewer_note",
+                       "extracted_json", "handles_pii", "user_id"):
+            assert hidden not in resp.text
+
+    denied = await client.get("/api/v1/approvals/pending", headers=auth("REQUESTER"))
+    _assert_safe_error(denied, 403, "FORBIDDEN")
+    assert "keyboards" not in denied.text
 
 
 # ---------------------------------------------------------------------------
