@@ -12,12 +12,8 @@ named averon_test, because the `db` fixture deletes rows before every test.
 """
 
 import asyncio
-import ipaddress
 import os
-import socket
 import sys
-from pathlib import Path
-from urllib.parse import urlparse
 
 import psycopg
 import pytest
@@ -36,89 +32,15 @@ os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 # ---------------------------------------------------------------------------
 # Network guard — tests may only talk to this machine (the local Postgres).
 #
-# Installed once, here, before any application code is imported. It covers the LLM,
-# embedding, FX and LangSmith clients alike, because it sits below all of them:
-#   - name lookups (socket.getaddrinfo)           → hostnames such as api.groq.com
-#   - Python socket connects (sync, and asyncio's selector loop)
-#   - Windows' proactor event loop connects
+# The guard itself lives in evals/network_guard.py (the offline evaluations use the
+# same one). It is installed once, here, before any application code is imported.
 # A blocked attempt raises NetworkBlockedError AND is recorded, so the test fails even
-# if the application catches the error (see _network_guard / pytest_runtest_call below).
-#
-# Not covered: connections opened by C libraries without Python sockets — in this
-# project that is only libpq (psycopg). _check_safe() below keeps that one local.
+# if the application catches the error (see network_guard / pytest_runtest_call below).
 # ---------------------------------------------------------------------------
 
-class NetworkBlockedError(OSError):
-    """A test tried to reach a host other than this machine."""
+from evals.network_guard import blocked_network_calls, install_network_guard  # noqa: E402
 
-
-blocked_network_calls: list[str] = []   # filled during a test, checked when it ends
-
-
-def _is_local(host) -> bool:  # noqa: ANN001
-    """True for localhost and loopback addresses (IPv4 127.0.0.0/8 and IPv6 ::1)."""
-    if host is None or host == "":
-        return True   # "no host" means this machine (used when binding)
-    if isinstance(host, bytes):
-        host = host.decode()
-    if host.lower() == "localhost":
-        return True
-    try:
-        address = ipaddress.ip_address(host.split("%")[0])   # drop an IPv6 zone id
-    except ValueError:
-        return False   # any other hostname is external
-    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
-
-
-def _block(what: str) -> None:
-    blocked_network_calls.append(what)
-    raise NetworkBlockedError(f"Blocked by the test network guard: {what}")
-
-
-def _install_network_guard() -> None:
-    real_getaddrinfo = socket.getaddrinfo
-    real_connect = socket.socket.connect
-    real_connect_ex = socket.socket.connect_ex
-
-    def is_external(sock, address) -> bool:  # noqa: ANN001
-        internet = sock.family in (socket.AF_INET, socket.AF_INET6)
-        return internet and not _is_local(address[0])
-
-    def getaddrinfo(host, *args, **kwargs):  # noqa: ANN001
-        if not _is_local(host):
-            name = host.decode() if isinstance(host, bytes) else host
-            _block(f"name lookup of {name!r}")
-        return real_getaddrinfo(host, *args, **kwargs)
-
-    def connect(self, address):  # noqa: ANN001
-        if is_external(self, address):
-            _block(f"connection to {address[0]}:{address[1]}")
-        return real_connect(self, address)
-
-    def connect_ex(self, address):  # noqa: ANN001
-        if is_external(self, address):
-            _block(f"connection to {address[0]}:{address[1]}")
-        return real_connect_ex(self, address)
-
-    socket.getaddrinfo = getaddrinfo
-    socket.socket.connect = connect  # type: ignore[method-assign]
-    socket.socket.connect_ex = connect_ex  # type: ignore[method-assign]
-
-    # Windows' default (proactor) event loop connects through IOCP, not socket.connect
-    if sys.platform == "win32":
-        from asyncio.windows_events import IocpProactor
-
-        real_iocp_connect = IocpProactor.connect
-
-        def iocp_connect(self, conn, address):  # noqa: ANN001
-            if is_external(conn, address):
-                _block(f"connection to {address[0]}:{address[1]}")
-            return real_iocp_connect(self, conn, address)
-
-        IocpProactor.connect = iocp_connect  # type: ignore[method-assign]
-
-
-_install_network_guard()
+install_network_guard()
 
 
 def _fail_if_network_was_used() -> None:
@@ -147,19 +69,14 @@ def pytest_runtest_call(item):  # noqa: ANN001
     _fail_if_network_was_used()
     return result
 
-ROOT = Path(__file__).parent.parent
-MIGRATIONS_DIR = ROOT / "src" / "averon" / "db" / "migrations"
-sys.path.insert(0, str(ROOT / "scripts"))  # so tests can reuse scripts/seed_db.py
-
-TEST_DATABASE_URL = os.environ.get(
-    "TEST_DATABASE_URL", "postgresql://averon:averon@localhost:5433/averon_test"
+from evals.offline import (  # noqa: E402
+    LOCAL_TEST_DB,
+    create_test_db,
+    ingest_policies,
+    reset_db,
 )
 
-# Tables the app writes to. Cleared before every DB test (seed tables are re-seeded).
-APP_TABLES = (
-    "purchase_orders, audit_logs, workflow_runs, evaluation_runs, knowledge_documents, users"
-)
-CHECKPOINT_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes")
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", LOCAL_TEST_DB)
 
 # Test users, re-created before every DB test: (email, role, api_key)
 # (keys are padded to the 32-character minimum that new_key_hash() enforces)
@@ -185,49 +102,23 @@ def event_loop_policy():
     return asyncio.DefaultEventLoopPolicy()
 
 
-def _check_safe(url: str) -> None:
-    """Refuse to run destructive fixtures against anything but a local test DB."""
-    parsed = urlparse(url)
-    if parsed.hostname not in ("localhost", "127.0.0.1") or parsed.path != "/averon_test":
-        raise RuntimeError("TEST_DATABASE_URL must point to a local database named averon_test")
-
-
 @pytest.fixture(scope="session")
 def test_db_url() -> str:
-    """Create the averon_test database (if missing) and apply the real migrations."""
-    _check_safe(TEST_DATABASE_URL)
-    admin_url = TEST_DATABASE_URL.rsplit("/", 1)[0] + "/postgres"
-
+    """Create the averon_test database (if missing) and apply the real migrations.
+    create_test_db refuses any database that is not local and named averon_test."""
     try:
-        conn = psycopg.connect(admin_url, autocommit=True, connect_timeout=5)
+        create_test_db(TEST_DATABASE_URL)
     except psycopg.OperationalError as exc:
         pytest.fail(f"Test Postgres not reachable — start it with docker compose. ({exc})")
-
-    with conn:
-        exists = conn.execute("SELECT 1 FROM pg_database WHERE datname = 'averon_test'").fetchone()
-        if not exists:
-            conn.execute("CREATE DATABASE averon_test")
-
-    with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as conn:
-        for sql_file in sorted(MIGRATIONS_DIR.glob("*.sql")):
-            conn.execute(sql_file.read_text(encoding="utf-8"))
-
     return TEST_DATABASE_URL
 
 
 @pytest.fixture
 async def clean_db(test_db_url, monkeypatch):
     """Empty app + checkpoint tables, re-seed, and point settings at the test DB."""
-    from seed_db import seed
-
     from averon.config import get_settings
 
-    with psycopg.connect(test_db_url, autocommit=True) as conn:
-        conn.execute(f"TRUNCATE {APP_TABLES} CASCADE")
-        for table in CHECKPOINT_TABLES:  # exist only after the app has started once
-            if conn.execute("SELECT to_regclass(%s)", (table,)).fetchone()[0]:
-                conn.execute(f"TRUNCATE {table}")
-    await seed(test_db_url, TEST_USERS)
+    await reset_db(test_db_url, TEST_USERS)
 
     monkeypatch.setenv("NEON_POOL_URL", test_db_url)
     monkeypatch.setenv("NEON_DATABASE_URL", test_db_url)
@@ -256,23 +147,6 @@ async def app(clean_db):
     application = create_app()
     async with application.router.lifespan_context(application):
         yield application
-
-
-async def ingest_policies() -> None:
-    """Ingest the real policy files (real parser, chunker, store) with offline embeddings.
-    Needs the app pool to be open."""
-    from ingest import ingest_file
-
-    from averon.retrieval.chunker import TextChunker
-    from averon.retrieval.embedder import FakeEmbeddingProvider
-    from averon.retrieval.parser import DocumentParser
-    from averon.retrieval.store import HybridSearchStore
-
-    for path in sorted((ROOT / "data" / "policies").glob("*.*")):
-        if path.suffix in (".md", ".csv"):
-            await ingest_file(
-                path, DocumentParser(), TextChunker(), FakeEmbeddingProvider(), HybridSearchStore()
-            )
 
 
 @pytest.fixture

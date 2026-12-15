@@ -1,268 +1,240 @@
 #!/usr/bin/env python3
-"""ProcureBench evaluation runner.
+"""
+ProcureBench runner — submits every case in evals/procurebench/cases.json through the
+API and compares the outcome with the case's expectations.
 
-Runs the curated benchmark cases against the live Averon API, records
-pass/fail, latency, ERS scores, and writes a JSON report to evals/reports/.
+    uv run python evals/run_eval.py                 # OFFLINE (default)
+    uv run python evals/run_eval.py --api-url URL   # a running server — real LLM calls
 
-Usage:
-    uv run python evals/run_eval.py --api-url http://localhost:8000 --suite procurebench
+OFFLINE runs the real app in-process against the local test Postgres, with the LLM,
+embeddings and FX call replaced (evals/offline.py) and the network guard installed.
+It measures everything AFTER extraction: tools, arithmetic, risk rules, routing, PO
+creation and idempotency. It does NOT measure LLM extraction, planning, grading or
+grounding quality — those answers are scripted.
 
-Requirements:
-    - Averon API running locally (uvicorn averon.api.main:app --reload)
-    - evals/procurebench/cases.json present
+--api-url is a separate, explicit mode for a deployed server (roadmap Step 16). It
+needs EVAL_API_KEY and has not been exercised yet.
+
+The runner never approves a paused workflow: a case that expects AWAITING_APPROVAL
+is scored as it stands at the pause.
 """
 
 import argparse
 import asyncio
 import json
 import logging
+import os
+import secrets
 import sys
-import time
 from pathlib import Path
-from typing import Any
 
-import httpx
+ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT))   # so `evals.…` imports work when this file is run as a script
 
-# ---------------------------------------------------------------------------
-# Paths
-# ---------------------------------------------------------------------------
-EVALS_DIR = Path(__file__).parent
-CASES_DIR = EVALS_DIR / "procurebench"
-REPORTS_DIR = EVALS_DIR / "reports"
+BENCH_DIR = ROOT / "evals" / "procurebench"
+REPORTS_DIR = ROOT / "evals" / "reports"
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-logger = logging.getLogger("run_eval")
-
-# How long to poll a workflow before giving up (seconds)
-POLL_TIMEOUT = 120
-POLL_INTERVAL = 2.5
-
-# Terminal states from the API
-TERMINAL_STATES = {"COMPLETED", "FAILED", "REJECTED"}
-APPROVAL_STATE = "AWAITING_APPROVAL"
+NOT_MEASURED = [
+    "LLM intent extraction (offline extractions are hand-written)",
+    "LLM planning (the built-in default plan is used)",
+    "CRAG relevance grading (every chunk is scripted as CORRECT)",
+    "Grounding verifier judgment (every claim is scripted as SUPPORTED)",
+    "Prompt-injection guard (scripted as BENIGN)",
+    "Semantic retrieval quality (word-hash embeddings, not a real embedding model)",
+    "Live FX rates (the seeded rate table is used)",
+    "Latency, token use and provider rate limits",
+    "ERS at the approval pause (the API returns ERS only in the final packet)",
+]
 
 
-async def _load_cases(suite: str) -> list[dict]:
-    path = CASES_DIR / "cases.json"
-    with path.open() as f:
-        all_cases: list[dict] = json.load(f)
-    # Filter by suite tag if the case has one, otherwise include all
-    return [c for c in all_cases if c.get("suite", suite) == suite]
+def load(name: str):  # noqa: ANN201
+    return json.loads((BENCH_DIR / name).read_text(encoding="utf-8"))
 
 
-async def _submit_workflow(client: httpx.AsyncClient, base_url: str, case: dict) -> str:
-    """POST /api/v1/workflows — returns workflow_id."""
-    payload = {
-        "request_text": case["request_text"],
-        "requester_id": case.get("requester_id", "eval-runner"),
-        "idempotency_key": f"eval-{case['id']}-{int(time.time())}",
+def _check(expected, actual) -> dict:  # noqa: ANN001
+    return {"result": "PASS" if expected == actual else "FAIL",
+            "expected": expected, "actual": actual}
+
+
+def score(case: dict, status: dict, packet: dict | None, same_workflow: bool | None = None) -> dict:
+    """
+    Compare one stopped workflow with its case.
+      status   body of GET /workflows/{id}/status
+      packet   body of GET /workflows/{id}, or None while there is no final packet
+      same_workflow   for a duplicate_of case: did the API return the original workflow?
+    """
+    checks = {
+        "status": _check(case["expected_status"], status.get("status")),
+        "risk_tier": _check(case["expected_risk_tier"], status.get("risk_tier")),
+        "po_created": _check(case["expected_po_created"], bool(packet and packet.get("po_number"))),
     }
-    resp = await client.post(f"{base_url}/api/v1/workflows", json=payload, timeout=30)
+    if same_workflow is not None:
+        checks["same_workflow_as_original"] = _check(True, same_workflow)
+
+    ers = (packet or {}).get("ers")
+    if ers:
+        ok = ers["composite"] >= case["expected_ers_min"]
+        checks["ers"] = {"result": "PASS" if ok else "FAIL",
+                         "expected": f">= {case['expected_ers_min']}", "actual": ers["composite"]}
+    elif status.get("status") == "AWAITING_APPROVAL":
+        checks["ers"] = {"result": "NOT_CHECKED",
+                         "reason": "Paused for approval: ERS exists only in the final packet"}
+    else:
+        checks["ers"] = {"result": "NOT_CHECKED", "reason": "No ERS is computed for this outcome"}
+
+    failed = [name for name, check in checks.items() if check["result"] == "FAIL"]
+    return {"id": case["id"], "description": case["description"],
+            "result": "FAIL" if failed else "PASS", "failed_checks": failed, "checks": checks}
+
+
+async def submit_and_wait(client, text: str, department: str | None, key: str):  # noqa: ANN001, ANN201
+    """
+    Submit a request and wait until the workflow stops (finished, paused or rejected).
+    Returns (workflow_id, status body, final packet or None). Never approves anything.
+    """
+    resp = await client.post("/api/v1/workflows", headers={"Idempotency-Key": key},
+                             json={"request_text": text, "department": department})
     resp.raise_for_status()
-    return resp.json()["workflow_id"]
+    workflow_id = resp.json()["workflow_id"]   # the ORIGINAL workflow when the key is reused
+
+    for _ in range(120):
+        status = (await client.get(f"/api/v1/workflows/{workflow_id}/status")).json()
+        if status.get("status") != "RUNNING":
+            break
+        await asyncio.sleep(1)
+
+    resp = await client.get(f"/api/v1/workflows/{workflow_id}")
+    return workflow_id, status, resp.json() if resp.status_code == 200 else None
 
 
-async def _poll_until_terminal(
-    client: httpx.AsyncClient,
-    base_url: str,
-    workflow_id: str,
-    auto_approve: bool = True,
-) -> dict:
-    """Poll /status until terminal; auto-approve AWAITING_APPROVAL if requested."""
-    deadline = time.monotonic() + POLL_TIMEOUT
-    while time.monotonic() < deadline:
-        resp = await client.get(f"{base_url}/api/v1/workflows/{workflow_id}/status", timeout=10)
-        resp.raise_for_status()
-        status_data = resp.json()
-        status = status_data.get("status", "")
-
-        if status in TERMINAL_STATES:
-            return status_data
-
-        if status == APPROVAL_STATE and auto_approve:
-            # Auto-approve for eval purposes
-            approve_resp = await client.post(
-                f"{base_url}/api/v1/approvals/{workflow_id}/approve",
-                json={"approver_id": "eval-auto-approver", "notes": "Auto-approved by eval runner"},
-                timeout=15,
-            )
-            if approve_resp.status_code not in (200, 204):
-                logger.warning("Auto-approve returned %s", approve_resp.status_code)
-
-        await asyncio.sleep(POLL_INTERVAL)
-
-    # Timed out — treat as failure
-    return {"status": "TIMEOUT", "risk_tier": None, "ers": {}}
+async def run_suite(client, cases: list[dict], run_tag: str = "offline") -> list[dict]:  # noqa: ANN001
+    """Run the cases in order. A duplicate_of case reuses the original's Idempotency-Key."""
+    results, workflow_ids = [], {}
+    for case in cases:
+        original = case.get("duplicate_of")
+        key = f"procurebench-{run_tag}-{original or case['id']}"
+        workflow_id, status, packet = await submit_and_wait(
+            client, case["input"], case["department"], key
+        )
+        workflow_ids[case["id"]] = workflow_id
+        same = workflow_id == workflow_ids[original] if original else None
+        results.append(score(case, status, packet, same))
+    return results
 
 
-async def _get_result(client: httpx.AsyncClient, base_url: str, workflow_id: str) -> dict:
-    """GET /api/v1/workflows/{id}/result for final ERS and decision data."""
-    try:
-        resp = await client.get(f"{base_url}/api/v1/workflows/{workflow_id}/result", timeout=10)
-        if resp.status_code == 200:
-            return resp.json()
-    except httpx.HTTPError:
-        pass
-    return {}
+def build_report(results: list[dict], mode: str, blocked_network_calls: list[str]) -> dict:
+    """Group the results: measured, wiring-only, known failures, not checked, not measured."""
+    known = load("known_mismatches.json")
+    failed = [r for r in results if r["result"] == "FAIL"]
+    ers = [r["checks"]["ers"] for r in results]
 
+    def failure(result: dict) -> dict:
+        return {
+            "id": result["id"],
+            "description": result["description"],
+            "failed_checks": {name: result["checks"][name] for name in result["failed_checks"]},
+            "reason": known.get(result["id"], "UNEXPLAINED — not a documented mismatch"),
+        }
 
-def _evaluate_case(case: dict, status_data: dict, result_data: dict) -> dict:
-    """Compare actual outputs against expected values in the test case."""
-    expected = case.get("expected", {})
-    actual_status = status_data.get("status", "UNKNOWN")
-    actual_tier = status_data.get("risk_tier")
-    ers_data = result_data.get("ers", {})
-    actual_composite = ers_data.get("composite", 0.0)
-    actual_po = result_data.get("po_created", False)
+    def tally(name: str) -> dict:
+        found = [r["checks"][name]["result"] for r in results if name in r["checks"]]
+        return {"pass": found.count("PASS"), "fail": found.count("FAIL")}
 
-    checks: dict[str, bool] = {}
-
-    # Check status (COMPLETED / FAILED / REJECTED / AWAITING_APPROVAL etc.)
-    if "status" in expected:
-        checks["status"] = actual_status == expected["status"]
-
-    # Check risk tier (Tier 0 / Tier 1 / Tier 2)
-    if "risk_tier" in expected:
-        checks["risk_tier"] = str(actual_tier) == str(expected["risk_tier"])
-
-    # Check ERS composite >= minimum threshold
-    if "ers_min" in expected:
-        checks["ers_min"] = float(actual_composite) >= float(expected["ers_min"])
-
-    # Check PO was (or was not) created
-    if "po_created" in expected:
-        checks["po_created"] = bool(actual_po) == bool(expected["po_created"])
-
-    # Check clarification was requested (no plan generated)
-    if "needs_clarification" in expected:
-        checks["needs_clarification"] = result_data.get("needs_clarification", False) == expected[
-            "needs_clarification"
-        ]
-
-    passed = all(checks.values())
     return {
-        "id": case["id"],
-        "description": case.get("description", ""),
-        "passed": passed,
-        "checks": checks,
-        "actual": {
-            "status": actual_status,
-            "risk_tier": actual_tier,
-            "ers_composite": actual_composite,
-            "po_created": actual_po,
+        "suite": "ProcureBench-35",
+        "mode": mode,
+        "network_attempts_blocked": blocked_network_calls,
+        "measured": {
+            "what": "Outcome of the real app, graph, tools, risk rules and SQL for each case, "
+                    "given a scripted extraction. Not a measure of any LLM.",
+            "cases": len(results),
+            "passed": len(results) - len(failed),
+            "failed": len(failed),
+            "status": tally("status"),
+            "risk_tier": tally("risk_tier"),
+            "po_created": tally("po_created"),
+            "same_workflow_as_original": tally("same_workflow_as_original"),
         },
-        "expected": expected,
+        "wiring_only": {
+            "what": "ERS is computed by real code, but its retrieval and grounding inputs are "
+                    "scripted (every chunk CORRECT, every claim SUPPORTED). These numbers show "
+                    "the score is wired up — they are not a reliability measurement.",
+            "ers_checked": sum(1 for e in ers if e["result"] != "NOT_CHECKED"),
+            "ers_at_or_above_minimum": sum(1 for e in ers if e["result"] == "PASS"),
+            "ers_below_minimum": sum(1 for e in ers if e["result"] == "FAIL"),
+        },
+        "known_failures": [failure(r) for r in failed if r["id"] in known],
+        "unexplained_failures": [failure(r) for r in failed if r["id"] not in known],
+        "known_mismatches_that_passed": sorted(
+            r["id"] for r in results if r["id"] in known and r["result"] == "PASS"
+        ),
+        "not_checked": [
+            {"id": r["id"], "metric": "ers", "reason": r["checks"]["ers"]["reason"]}
+            for r in results if r["checks"]["ers"]["result"] == "NOT_CHECKED"
+        ],
+        "not_measured": NOT_MEASURED,
+        "cases": results,
     }
 
 
-async def run_suite(
-    base_url: str,
-    suite: str,
-    output_path: Path | None = None,
-) -> dict[str, Any]:
-    """Run all cases in a suite and return the full report."""
-    cases = await _load_cases(suite)
-    logger.info("Loaded %d cases for suite '%s'", len(cases), suite)
+def has_failed(report: dict) -> bool:
+    """A run fails on any blocked network attempt or any failure that is not documented."""
+    return bool(report["network_attempts_blocked"] or report["unexplained_failures"])
 
-    report_cases: list[dict] = []
-    passed_count = 0
-    start_time = time.time()
 
-    async with httpx.AsyncClient() as client:
-        for case in cases:
-            case_start = time.monotonic()
-            case_id = case["id"]
-            logger.info("Running case %s — %s", case_id, case.get("description", "")[:60])
+async def run_offline() -> dict:
+    from evals.network_guard import blocked_network_calls
+    from evals.offline import ScriptedLLM, offline_app
 
-            try:
-                workflow_id = await _submit_workflow(client, base_url, case)
-                status_data = await _poll_until_terminal(client, base_url, workflow_id)
-                result_data = await _get_result(client, base_url, workflow_id)
-                eval_result = _evaluate_case(case, status_data, result_data)
-            except Exception as exc:  # noqa: BLE001
-                logger.error("Case %s errored: %s", case_id, exc)
-                eval_result = {
-                    "id": case_id,
-                    "description": case.get("description", ""),
-                    "passed": False,
-                    "checks": {},
-                    "actual": {"error": str(exc)},
-                    "expected": case.get("expected", {}),
-                }
+    cases, extractions = load("cases.json"), load("offline_extractions.json")
+    llm = ScriptedLLM({case["input"]: extractions[case["id"]] for case in cases})
+    api_key = os.environ.get("EVAL_API_KEY") or secrets.token_urlsafe(32)   # never printed
 
-            eval_result["latency_s"] = round(time.monotonic() - case_start, 2)
-            report_cases.append(eval_result)
+    async with offline_app(llm, api_key) as client:
+        results = await run_suite(client, cases)
+    return build_report(results, "offline", blocked_network_calls)
 
-            if eval_result["passed"]:
-                passed_count += 1
-                logger.info("  ✅ PASS (%ss)", eval_result["latency_s"])
-            else:
-                logger.info(
-                    "  ❌ FAIL (%ss) — checks: %s",
-                    eval_result["latency_s"],
-                    eval_result["checks"],
-                )
 
-    total = len(cases)
-    duration = round(time.time() - start_time, 1)
-    pass_rate = round(passed_count / total, 4) if total else 0.0
+async def run_remote(api_url: str) -> dict:
+    import httpx
 
-    report: dict[str, Any] = {
-        "suite": suite,
-        "api_url": base_url,
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "total": total,
-        "passed": passed_count,
-        "failed": total - passed_count,
-        "pass_rate": pass_rate,
-        "duration_s": duration,
-        "cases": report_cases,
-    }
-
-    # Write report
-    if output_path is None:
-        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-        ts = time.strftime("%Y%m%d_%H%M%S")
-        output_path = REPORTS_DIR / f"{suite}_{ts}.json"
-
-    output_path.write_text(json.dumps(report, indent=2))
-    logger.info(
-        "Report written to %s — %d/%d passed (%.1f%%)",
-        output_path,
-        passed_count,
-        total,
-        pass_rate * 100,
-    )
-    return report
+    headers = {"Authorization": f"Bearer {os.environ['EVAL_API_KEY']}"}
+    async with httpx.AsyncClient(base_url=api_url, headers=headers, timeout=60) as client:
+        results = await run_suite(client, load("cases.json"), run_tag=secrets.token_hex(4))
+    return build_report(results, "remote", [])
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Averon ProcureBench evaluation runner")
-    parser.add_argument(
-        "--api-url",
-        default="http://localhost:8000",
-        help="Base URL of the running Averon API (default: http://localhost:8000)",
-    )
-    parser.add_argument(
-        "--suite",
-        default="procurebench",
-        help="Name of the eval suite to run (default: procurebench)",
-    )
-    parser.add_argument(
-        "--output",
-        default=None,
-        help="Path for the JSON report (default: evals/reports/<suite>_<timestamp>.json)",
-    )
+    parser = argparse.ArgumentParser(description="ProcureBench runner (offline by default)")
+    parser.add_argument("--api-url", help="Run against this server instead (real LLM calls; "
+                                          "needs EVAL_API_KEY)")
     args = parser.parse_args()
 
-    output_path = Path(args.output) if args.output else None
+    if args.api_url:
+        run, name = run_remote(args.api_url), "procurebench_remote.json"
+    else:
+        from evals.offline import prepare_offline
 
-    # Windows: psycopg3 and httpx both work fine with SelectorEventLoop
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+        prepare_offline()                   # local DB, placeholder keys, network guard
+        run, name = run_offline(), "procurebench_offline.json"
 
-    report = asyncio.run(run_suite(args.api_url, args.suite, output_path))
-    sys.exit(0 if report["failed"] == 0 else 1)
+    logging.disable(logging.WARNING)        # the app logs every step; keep the console readable
+    # psycopg's async driver needs the selector loop on Windows
+    report = asyncio.run(run, loop_factory=asyncio.SelectorEventLoop)
+
+    REPORTS_DIR.mkdir(exist_ok=True)
+    (REPORTS_DIR / name).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    measured = report["measured"]
+    print(f"{measured['passed']}/{measured['cases']} cases passed ({report['mode']})")
+    for item in report["known_failures"] + report["unexplained_failures"]:
+        print(f"  FAIL {item['id']}: {', '.join(item['failed_checks'])} - {item['reason']}")
+    print(f"Report: evals/reports/{name}")
+
+    if report["network_attempts_blocked"]:
+        print(f"FAILED: network attempts were blocked: {report['network_attempts_blocked']}")
+    if has_failed(report):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

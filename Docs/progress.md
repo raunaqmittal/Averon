@@ -4,21 +4,21 @@
 
 ---
 
-## Current State — Hardening Roadmap (Steps 0–10 of 17 complete)
+## Current State — Hardening Roadmap (Steps 0–11 of 17 complete)
 
 The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap is fixing this, one step at a time, with tests against a real Postgres.
 
 ### Verified now (2026-12-15)
 
 ```
-uv run pytest tests/ -q                           ✅  411 passed  (148 unit · 28 integration · 156 workflow · 79 security)
+uv run pytest tests/ -q                           ✅  422 passed  (150 unit · 28 integration · 165 workflow · 79 security)
 uv run ruff check src/ tests/ evals/ scripts/     ✅  All checks passed
 uv run mypy src/averon/ --ignore-missing-imports  ✅  Success: no issues found in 59 source files
 ```
 
 Integration, workflow and security tests run the real app, graph, checkpointer, tools and SQL against a local `pgvector/pgvector:pg16` database (`averon_test`, port 5433). Only three external services are faked: the LLM (`FakeGateway`), the embedding API (`FakeEmbeddingProvider`) and the FX HTTP call (pinned rate).
 
-A network guard in `tests/conftest.py` allows connections to this machine only. It blocks name lookups, Python socket connects and the Windows proactor path, and fails the test on any attempt — including one the application swallowed. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows; not yet run on Linux CI.
+A network guard (`evals/network_guard.py`, installed by `tests/conftest.py` and by the offline eval scripts) allows connections to this machine only. It blocks name lookups, Python socket connects and the Windows proactor path, and fails the test on any attempt — including one the application swallowed. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows; not yet run on Linux CI.
 
 **Not verified:** any real LLM call, anything on Neon, the deployed stack, the frontend against the new API.
 
@@ -37,6 +37,25 @@ A network guard in `tests/conftest.py` allows connections to this machine only. 
 | 8 | Deterministic verifier recomputes the total independently in `Decimal` and compares it with the tool total, the workflow total and any total stated in the request; synthesis step (`tier_reasoning`) writes the rationale as claims; code checks its stated facts against tool results; `tier_verifier` checks every claim against tool results + policy excerpts; all of it fails closed | Tool total of $38 for 4 × $95 → no PO, no approval offered; unsupported claim or verifier outage → no auto-approval |
 | 9 | Full-text leg matches any query word (`websearch_to_tsquery` with OR); CRAG grades all chunks in one LLM call; policy-conflict rule in pure Python (a request citing a version or amount found only in superseded policy); query embeddings use the query task type; `policy_citations` filled; migration `004_hnsw_index.sql` | A $380 request citing `v1.8` or `$3,500` → conflict, Tier 2; Scenarios 1–2 not flagged; one grading call per workflow |
 | 10 | Vendor registry seeded from `preferred_vendors.csv` (one source for the database and the retrieved policy); `budget_guide.md` ingested; per-user rate limit (5/hour, 20/day → 429); prompt-injection screening with the guard model before extraction | Sixth submit in an hour → 429, other users unaffected; flagged or unscreened request is never Tier 0 |
+| 11 | `evals/run_eval.py` rewritten (real case schema and routes, never approves, ERS `NOT_CHECKED` at the pause, duplicate case reuses the Idempotency-Key); `evals/ablations.py` rewritten (text / vector / hybrid retrieval; none / deterministic / full verification on planted faults, each on a fresh database); shared `evals/offline.py` + `evals/network_guard.py`; Tier 0 restricted to `PREFERRED` vendors | Offline ProcureBench 32/35 (PB-28, PB-29, PB-34 documented); verification ablation — **measured:** 3 real-workflow faults, all auto-approved with no verification, 1 with deterministic-only, 0 with full; **wiring only:** 2 checks (scripted verdict, simulated outage) pass, blocked only with full verification |
+
+### Step 11 results (offline — 2026-12-15)
+
+Run with `uv run python evals/run_eval.py` and `uv run python evals/ablations.py`. Both use the local test Postgres, a scripted LLM, word-hash embeddings, the seeded FX table and the network guard (0 blocked attempts). Reports are written to `evals/reports/` and are identical from run to run.
+
+**Measured** (real app, graph, tools, risk rules and SQL, given a hand-written extraction per case):
+- ProcureBench-35: 32 pass, 3 fail. Status 33/35, risk tier 33/35, PO creation 35/35, duplicate returns the original workflow 1/1.
+- Verification ablation, faults caught by real code: wrong tool total and wrong stated total are auto-approved with no verification and stopped by the deterministic layer; a rationale that contradicts the tool results is stopped only with full verification. The clean control is auto-approved in all three configurations.
+- Retrieval, text leg only (real Postgres full-text search, 10 hand-labelled queries): hit@5 1.0, MRR 1.0. The set is small and keyword-friendly, so this is a floor check, not a quality claim.
+
+**Wiring only** (not quality measurements):
+- ERS: 7 cases produced a packet and all met their minimum, but the grader and verifier answers are scripted.
+- Vector / hybrid retrieval: hit@5 0.8 / 0.9 with word-hash embeddings.
+- Unsupported claim and verifier outage block auto-approval — with a scripted verdict and a simulated outage.
+
+**Known failures** (expectations preserved, reasons in `evals/procurebench/known_mismatches.json`): PB-28 (quantity 0 is rejected by the math check instead of asking for clarification), PB-29 (`CDW Corp UK division` is not a registered vendor name → Tier 2), PB-34 (policy-question answering does not exist).
+
+**Not measured:** LLM extraction, planning, CRAG grading, grounding judgment, the injection guard, semantic retrieval, live FX, latency and tokens, and ERS at the approval pause (28 cases — the API returns ERS only in the final packet).
 
 ### Behaviour changes worth knowing
 
@@ -58,6 +77,7 @@ A network guard in `tests/conftest.py` allows connections to this machine only. 
 - **Submissions are rate limited per user** (5 per hour, 20 per day → 429 `RATE_LIMIT_EXCEEDED`).
 - **Every request is screened by the guard model first.** Only a clean verdict allows auto-approval; the request is otherwise processed normally.
 - **A request that cites superseded policy** (a version or amount found only there) is a policy conflict → Tier 2.
+- **Only a `PREFERRED` vendor can be auto-approved.** An `APPROVED` vendor at or under $500 is now Tier 1 (manager), as Procurement Policy v2.1 §2 says; `Project_Requirements.md` and `budget_guide.md` were corrected to match.
 - **The vendor registry comes from `data/policies/preferred_vendors.csv`.** Edit that file, then re-run `seed_db.py` and `ingest.py`. ShadowAI Labs is intentionally not listed (Scenario 3: unregistered vendor); the file now has 11 vendors.
 
 ### Open issues (verified 2026-12-15)
@@ -66,20 +86,24 @@ A network guard in `tests/conftest.py` allows connections to this machine only. 
 |---|---|---|
 | 🔴 | Migrations `002_persistence.sql` and `003_auth.sql` are not applied to Neon, and no users are seeded there. | 16 (before deploy) |
 | 🔴 | The frontend sends no API key, so every call it makes now returns 401. | 14 |
-| 🟠 | Retrieval is tested with word-hash embeddings and a scripted grader only: real embedding quality and real CRAG grades are unmeasured. The HNSW index exists but the search SQL ranks every chunk, so Postgres will not use it until the query is restructured (irrelevant at ~60 chunks). | 11 / 16 |
+| 🟠 | Retrieval is tested with word-hash embeddings and a scripted grader only (also in the Step 11 ablation): real embedding quality and real CRAG grades are unmeasured. The HNSW index exists but the search SQL ranks every chunk, so Postgres will not use it until the query is restructured (irrelevant at ~60 chunks). | 16 |
 | 🟠 | The conflict rule matches text exactly: a request amount that happens to appear only in a superseded document (not a threshold) would also be flagged, and a reworded reference ("the old policy") is not caught. | not scheduled |
 | 🟠 | The guard model's real reply format is unverified. Replies are read conservatively (`BENIGN`/`SAFE` or a score below 0.5 = clean; anything not understood = unscreened → human review), so a format mismatch would send every small purchase to a human rather than let anything through. | 16 |
 | 🟠 | `max_tokens_per_workflow` is configured but unused. The rate limit is checked before the idempotency key, so a retry at the limit gets 429 instead of the original workflow. | not scheduled |
-| 🟠 | Verification has only been exercised with a scripted LLM. How often a real model writes unsupported claims, or how often the real verifier is unavailable (each sends a small purchase to a human), is unmeasured. | 11 / 16 |
+| 🟠 | Verification has only been exercised with a scripted LLM (also in the Step 11 ablation). How often a real model writes unsupported claims, or how often the real verifier is unavailable (each sends a small purchase to a human), is unmeasured. | 16 |
 | 🟠 | No API-key management: keys are created only by `seed_db.py` (minimum 32 characters, enforced by `new_key_hash()`); there is no rotation, expiry or revocation endpoint (deactivate a user in SQL). No lockout or throttling of failed key attempts. | not scheduled |
-| 🟠 | Two benchmark cases will not resolve their vendor by exact name (`CDW Corp UK division`; EuroMetric written without its legal name is matched only by substring). Expected values in `cases.json` need review against the seeded data. | 11 |
-| 🟠 | `evals/run_eval.py` and `evals/ablations.py` are not runnable; `evals/reports/` is empty. | 11 |
+| 🟠 | ProcureBench has three documented offline failures: PB-28 (a quantity of 0 is not treated as missing — rejected by the math check instead of a clarification), PB-29 (`CDW Corp UK division` is not a registered name → Tier 2; no alias added on purpose), PB-34 (no policy-question answering). | not scheduled |
+| 🟠 | **Zero quantity is rejected, not clarified (PB-28).** The extractor only treats an absent quantity as missing, so a quantity of 0 runs on and ends `REJECTED` by the math check. No PO is created, but the requester gets a rejection instead of a question. | not scheduled |
+| 🟠 | **Hardware cap schedule is not enforced.** The request has no item category, so the per-category caps and the "Tier 1 minimum" / "over cap → Tier 2" rules in `hardware_cap_schedule.md` cannot be applied. A monitor under $500 from a preferred vendor is auto-approved, and a $3,200 laptop (cap $3,000) is Tier 1 instead of Tier 2 (PB-23 expects Tier 1). | not scheduled |
+| 🟠 | **Multi-currency purchases over $2,000 are not sent to Tier 2.** Procurement Policy v2.1 §2 requires it; the risk engine takes no currency input, so a foreign-currency purchase between $2,000 and $5,000 from a registered vendor needs only a manager. PB-29's Tier 1 expectation conflicts with this rule. | not scheduled |
+| 🟠 | ProcureBench and the ablations have run offline only; the `--api-url` mode of `run_eval.py` is written but not exercised. ERS cannot be checked for workflows paused for approval (no API field). | 13 / 16 |
+| 🟡 | `evals/reports/*.json` is git-ignored, so the generated reports are local files. `enterprise_vendors.max_auto_usd` is stored but not used by the risk engine. | not scheduled |
 | 🟠 | CI has no Postgres service, runs only `-m unit`, and does not lint `evals/` or `scripts/`. | 12 |
 | 🟠 | `GET /approvals/pending` returns an empty list; `documents.py` has no routes; `tools/notifier.py` is a stub. | 13 |
 | 🟠 | Frontend sends no auth header and does not handle `AWAITING_CLARIFICATION` (the status page would poll forever). | 14 |
 | 🟡 | Budget reservations are never released or converted to spend (no PO cancel/fulfil flow); pending approvals never expire although `expires_at` is stored. | not scheduled |
 | 🟡 | A late budget failure ends as plain `FAILED`; the reason is stored but not returned by the API. | 13 |
-| 🟡 | Token count excludes the grounding verifier call. Each workflow now makes up to six LLM calls (guard, extraction, plan, grading, synthesis, verification). | 11 / 16 |
+| 🟡 | Token count excludes the grounding verifier call. Each workflow now makes up to six LLM calls (guard, extraction, plan, grading, synthesis, verification). | 16 |
 | 🟡 | `recover_runs()` assumes a single app instance (correct for Render's one worker). | not scheduled |
 | 🟡 | `Dockerfile` hardcodes port 8000; `.env.example` has stale `LANGFUSE_*` vars and no `CORS_ALLOWED_ORIGINS`; dev CORS combines `*` with credentials; embedding model name is hardcoded; `text-embedding-004` / `gemini-2.0-flash-lite` availability not re-confirmed. | 15 |
 | 🟡 | The raw request text is stored in `audit_logs` — acceptable for synthetic data only. | — |
@@ -88,7 +112,6 @@ A network guard in `tests/conftest.py` allows connections to this machine only. 
 
 | Step | Work |
 |---|---|
-| 11 | ProcureBench runner and both ablations made runnable and measured |
 | 12 | CI with a Postgres service and all suites |
 | 13 | Read endpoints for the UI (list, detail with trace, pending, analytics, documents) |
 | 14 | Frontend rebuild |
@@ -422,12 +445,12 @@ These numbers are kept for the record. The current snapshot and the open issue l
 
 | Suite | Files | Tests | Needs |
 |---|---|---|---|
-| `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification`, `test_verification_step8` | 148 | nothing |
+| `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification`, `test_verification_step8` | 150 | nothing |
 | `tests/integration/` | `test_db_setup`, `test_startup`, `test_purchase_orders` | 28 | local Postgres |
-| `tests/workflow/` | `test_graph_execution`, `test_approval_flow`, `test_persistence`, `test_budget_and_edits`, `test_verification_flow`, `test_retrieval`, `test_limits_and_guard` | 156 | local Postgres |
+| `tests/workflow/` | `test_graph_execution`, `test_approval_flow`, `test_persistence`, `test_budget_and_edits`, `test_verification_flow`, `test_retrieval`, `test_limits_and_guard`, `test_evals` | 165 | local Postgres |
 | `tests/security/` | `test_auth`, `test_network_guard` | 79 | local Postgres |
 | `tests/fault_injection/` | — | 0 | (planned) |
-| **Total** | | **411** | |
+| **Total** | | **422** | |
 
 Existing tests changed during hardening (none were loosened):
 - `test_planner.py` — all tests now build a real `LLMGateway` and fake only the network call.

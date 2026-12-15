@@ -1,5 +1,6 @@
 """
-The test network guard (tests/conftest.py): external connections are blocked,
+The network guard (evals/network_guard.py, installed by tests/conftest.py): external
+connections are blocked,
 a blocked attempt fails the test even when the code swallows the error, and the
 local Postgres stays usable.
 
@@ -16,8 +17,7 @@ import threading
 import httpx
 import psycopg
 import pytest
-
-from tests.conftest import NetworkBlockedError, _is_local
+from evals.network_guard import NetworkBlockedError, _is_local
 
 pytestmark = pytest.mark.security
 

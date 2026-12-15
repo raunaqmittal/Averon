@@ -8,12 +8,13 @@ import csv
 
 import psycopg
 import pytest
+from evals.offline import ROOT
 
 from averon.config import get_settings
 from averon.orchestration import nodes
 from averon.planner.extractor import screen_for_injection
 from averon.tools.erp_db import ERPDatabaseTools
-from tests.conftest import ROOT, FakeGateway, auth
+from tests.conftest import FakeGateway, auth
 from tests.workflow.helpers import MICE, llm_plan, rows
 
 pytestmark = pytest.mark.workflow

@@ -65,8 +65,8 @@ To maintain clean modular boundaries:
 
 ### 5.5 Human-in-the-Loop (HITL) Governance & Security
 - **Risk Tier Classification:** Pure Python deterministic risk engine (`RiskEngine`, LLM never determines risk tier):
-  - **Tier 0 (Auto-Approve):** Spend ≤ $500 USD, preferred/approved vendor, no PII, within budget, no policy conflicts.
-  - **Tier 1 (Manager Approval):** Spend > $500 and ≤ $5,000 USD, preferred/approved vendor, no PII, within budget, no conflicts.
+  - **Tier 0 (Auto-Approve):** Spend ≤ $500 USD, `PREFERRED` vendor, no PII, within budget, no policy conflicts.
+  - **Tier 1 (Manager Approval):** Spend > $500 and ≤ $5,000 USD from a preferred/approved vendor, or any spend ≤ $5,000 USD from an `APPROVED` (not preferred) vendor; no PII, within budget, no conflicts. (Procurement Policy v2.1 §2 is authoritative.)
   - **Tier 2 (Finance Sign-Off):** Spend > $5,000 USD, unapproved/blacklisted vendor, PII/data processing flag, insufficient budget, or policy contradictions.
 - **Durable Checkpointing:** For Tier 1 and Tier 2, halt execution *prior* to invoking any mutating tool. The workflow pauses in `approval_gate_node`, which calls LangGraph's dynamic `interrupt()` and has no side effects. Tier 0 routes directly to `post_approval_node`.
 - **Reviewer Actions:** Support human approve, reject, or edit. Only the quantity may be edited; the total is recomputed server-side in `Decimal` with the recorded FX rate, and vendor, budget, verification and risk checks run again. An edit that raises the tier requires a new approval. Decisions are recorded under a row lock by `ApprovalService`, so simultaneous approvals cannot both succeed.

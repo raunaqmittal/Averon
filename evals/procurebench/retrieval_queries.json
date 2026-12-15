@@ -1,0 +1,15 @@
+{
+  "_about": "Hand-labelled retrieval queries for the retrieval ablation (evals/ablations.py). expected_doc_key is the ACTIVE policy document that answers the question. Written by hand for Step 11 — a small set, review before relying on it.",
+  "queries": [
+    {"query": "What is the spending cap for a laptop purchase?", "expected_doc_key": "hardware_cap_schedule"},
+    {"query": "Which approval tier applies to a purchase over $5,000?", "expected_doc_key": "procurement_policy"},
+    {"query": "Is splitting one order into several smaller purchases allowed?", "expected_doc_key": "procurement_policy"},
+    {"query": "Which exchange rate is used when the live FX rate is unavailable?", "expected_doc_key": "procurement_policy"},
+    {"query": "Does a SaaS vendor need a SOC 2 Type II report and a penetration test?", "expected_doc_key": "it_saas_checklist"},
+    {"query": "Must the vendor support SSO and enforce MFA for user accounts?", "expected_doc_key": "it_saas_checklist"},
+    {"query": "Is Zoom Video Communications an approved vendor?", "expected_doc_key": "preferred_vendors"},
+    {"query": "What is the status of ShadowTech Industries in the vendor registry?", "expected_doc_key": "preferred_vendors"},
+    {"query": "What happens when a cost center has insufficient funds for a purchase order?", "expected_doc_key": "budget_guide"},
+    {"query": "What is the annual allocation for the RESEARCH-AI cost center?", "expected_doc_key": "budget_guide"}
+  ]
+}

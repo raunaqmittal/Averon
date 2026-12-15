@@ -49,6 +49,20 @@ async def test_search_can_still_return_superseded_policy_when_asked(app, policie
     assert chunks and all(c.doc_version == "v1.8" for c in chunks)
 
 
+async def test_one_leg_can_be_searched_on_its_own(app, policies):
+    """legs="text" / "vector" rank by that leg alone (used by the retrieval ablation).
+    "zzzqqq" is in no document, so the full-text leg has nothing to offer for it."""
+    text_only = await _search("zzzqqq", legs="text")
+    vector_only = await _search("zzzqqq", legs="vector")
+
+    assert [c.rrf_score for c in text_only] == [pytest.approx(1 / 1060)] * 5   # no text match
+    assert [c.rrf_score for c in vector_only] == [pytest.approx(1 / (60 + rank))
+                                                  for rank in range(1, 6)]     # pure vector rank
+
+    laptops = await _search("laptops", legs="text")
+    assert laptops[0].rrf_score == pytest.approx(1 / 61) and "aptop" in laptops[0].content
+
+
 async def test_vector_index_exists(app, clean_db):
     indexes = rows(clean_db, "SELECT indexdef FROM pg_indexes WHERE tablename = 'document_chunks'")
     assert any("USING hnsw" in i["indexdef"] and "halfvec_cosine_ops" in i["indexdef"]

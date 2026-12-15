@@ -37,8 +37,8 @@ This guide defines the authoritative cost center codes, departmental ownership, 
 
 ## 4. Spend Authority Tiers
 
-- **Tier 0 (≤ $500 USD):** Automatic straight-through processing if vendor is `PREFERRED` or `APPROVED` and no data privacy risks are present.
-- **Tier 1 ($500.01 – $5,000 USD):** Requires Department Manager approval via Human-in-the-Loop review.
+- **Tier 0 (≤ $500 USD):** Automatic straight-through processing if vendor is `PREFERRED` and no data privacy risks are present.
+- **Tier 1 ($500.01 – $5,000 USD, or any amount up to $5,000 USD from an `APPROVED` vendor):** Requires Department Manager approval via Human-in-the-Loop review.
 - **Tier 2 (> $5,000 USD, or Special Triggers):** Requires Corporate Finance & Legal sign-off. Triggered automatically by:
   - Spend exceeding $5,000 USD
   - Vendors with status `UNAPPROVED` or `BLACKLISTED`

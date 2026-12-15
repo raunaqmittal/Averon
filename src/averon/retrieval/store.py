@@ -8,7 +8,7 @@ Two main operations:
   hybrid_search()  — Query: returns top-k chunks ranked by RRF(vector, fulltext)
 
 RRF formula:  score = 1/(60 + vector_rank) + 1/(60 + text_rank)
-Higher score = more relevant.
+Higher score = more relevant. Equal scores are ordered by chunk id, so results are repeatable.
 """
 
 import re
@@ -47,8 +47,8 @@ text_ranked AS (
 fused AS (
     SELECT
         COALESCE(vr.id, tr.id) AS id,
-        (1.0 / (60 + COALESCE(vr.vector_rank, 1000)))
-        + (1.0 / (60 + COALESCE(tr.text_rank, 1000))) AS rrf_score
+        (%s::float8 / (60 + COALESCE(vr.vector_rank, 1000)))
+        + (%s::float8 / (60 + COALESCE(tr.text_rank, 1000))) AS rrf_score
     FROM vector_ranked vr
     FULL OUTER JOIN text_ranked tr ON tr.id = vr.id
 )
@@ -65,7 +65,7 @@ SELECT
 FROM fused f
 JOIN document_chunks dc ON dc.id = f.id
 JOIN knowledge_documents kd ON kd.id = dc.document_id
-ORDER BY f.rrf_score DESC
+ORDER BY f.rrf_score DESC, dc.id
 LIMIT %s
 """
 
@@ -93,8 +93,8 @@ text_ranked AS (
 fused AS (
     SELECT
         COALESCE(vr.id, tr.id) AS id,
-        (1.0 / (60 + COALESCE(vr.vector_rank, 1000)))
-        + (1.0 / (60 + COALESCE(tr.text_rank, 1000))) AS rrf_score
+        (%s::float8 / (60 + COALESCE(vr.vector_rank, 1000)))
+        + (%s::float8 / (60 + COALESCE(tr.text_rank, 1000))) AS rrf_score
     FROM vector_ranked vr
     FULL OUTER JOIN text_ranked tr ON tr.id = vr.id
 )
@@ -111,7 +111,7 @@ SELECT
 FROM fused f
 JOIN document_chunks dc ON dc.id = f.id
 JOIN knowledge_documents kd ON kd.id = dc.document_id
-ORDER BY f.rrf_score DESC
+ORDER BY f.rrf_score DESC, dc.id
 LIMIT %s
 """
 
@@ -216,6 +216,7 @@ class HybridSearchStore:
         query_embedding: list[float],
         top_k: int = 5,
         status_filter: str | None = "ACTIVE",
+        legs: str = "hybrid",
     ) -> list[EvidenceChunk]:
         """
         Run hybrid search: vector (cosine) + BM25 (tsvector), fused by RRF.
@@ -226,6 +227,8 @@ class HybridSearchStore:
             top_k: Number of results to return.
             status_filter: Only return chunks from documents with this status.
                            None = return from all statuses.
+            legs: "hybrid" (default), or "vector" / "text" to rank by one leg only
+                  (used by the retrieval ablation in evals/ablations.py).
 
         Returns:
             List of EvidenceChunk sorted by RRF score descending.
@@ -236,17 +239,21 @@ class HybridSearchStore:
         # (Requiring every word, as before, almost never matched a whole request.)
         query_text = " or ".join(re.findall(r"\w+", query_text))
 
+        # Weight of each leg in the fused score: (vector, text). 0 switches a leg off.
+        weights = {"hybrid": (1, 1), "vector": (1, 0), "text": (0, 1)}[legs]
+
         sql_params: tuple
         if status_filter:
             sql = _SQL_WITH_STATUS
-            # embedding, status (vector CTE), query_text x2, status (text CTE), top_k
+            # embedding, status (vector CTE), query_text x2, status (text CTE), weights, top_k
             sql_params = (
-                embedding_str, status_filter, query_text, query_text, status_filter, top_k
+                embedding_str, status_filter, query_text, query_text, status_filter,
+                *weights, top_k,
             )
         else:
             sql = _SQL_NO_STATUS
-            # embedding, query_text x2, top_k
-            sql_params = (embedding_str, query_text, query_text, top_k)
+            # embedding, query_text x2, weights, top_k
+            sql_params = (embedding_str, query_text, query_text, *weights, top_k)
 
         async with get_connection() as conn, conn.cursor() as cur:
             await cur.execute(sql, sql_params)

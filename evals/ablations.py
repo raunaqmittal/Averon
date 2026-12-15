@@ -1,254 +1,300 @@
 #!/usr/bin/env python3
-"""Ablation study runner.
+"""
+Offline ablation studies. Writes evals/reports/ablations_offline.json.
 
-Runs two ablation experiments to quantify the value of each subsystem:
-
-  1. Retrieval ablation — BM25-only vs vector-only vs hybrid RRF
-     Measures: mean ERS retrieval sub-score (s_ret) across N test queries.
-
-  2. Verification ablation — no-verification vs deterministic-only vs full ERS
-     Measures: hallucination catch rate and ERS composite across N cases.
-
-Results are written to evals/reports/ablations_<timestamp>.json.
-
-Usage:
     uv run python evals/ablations.py
 
-Requirements:
-    - Database pool available (NEON_DATABASE_URL set in .env)
-    - evals/procurebench/cases.json present
+1. Retrieval — the labelled queries in procurebench/retrieval_queries.json are searched
+   three ways (text-only, vector-only, hybrid) against the real policy documents in
+   Postgres. Reported: hit@5 and mean reciprocal rank of the expected document.
+
+2. Verification — a Tier 0 request ($380 of mice) is submitted with one planted fault,
+   under three configurations:
+       none           both verification layers switched off
+       deterministic  only the deterministic layer (Decimal recomputation, budget, schema)
+       full           deterministic + rationale contradiction check + grounding verifier
+   Every (fault, configuration) pair is its own workflow on a freshly reset database,
+   run through the real graph. A layer is switched off by replacing it with a
+   pass-through in THIS process only — the application has no such switch.
+   Reported: was the faulty request auto-approved (a PO created with no human)?
+
+Everything is offline (evals/offline.py): no LLM, no embedding model, no FX call.
+The report separates what is measured from what only proves the wiring.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
+import secrets
 import sys
-import time
-from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT))   # so `evals.…` imports work when this file is run as a script
+
+from evals.offline import ALL_SUPPORTED, HONEST_RATIONALE, ScriptedLLM, offline_app  # noqa: E402
+from evals.run_eval import REPORTS_DIR, load, submit_and_wait  # noqa: E402
+
+RETRIEVAL_MODES = ("text", "vector", "hybrid")
+CONFIGS = ("none", "deterministic", "full")
+
+# The request every fault is planted in: clean, it is auto-approved (Tier 0, $380).
+REQUEST = "Please order 4 Logitech mice at $95 each from CDW Corp. Cost center: IT-HARDWARE."
+EXTRACTION = {
+    "intent": "PURCHASE_REQUEST", "complexity": "LOW", "vendor_name": "CDW Corp",
+    "item_description": "Logitech mice", "quantity": 4, "unit_price": 95, "currency": "USD",
+    "cost_center": "IT-HARDWARE",
+}
+
+# evidence: "measured"    = caught (or not) by real code acting on the planted fault
+#           "wiring_only" = the verifier's answer is scripted; shows the fail-closed path works
+FAULTS = {
+    "clean_control": {
+        "what": "No fault. Must be auto-approved in every configuration.",
+        "evidence": "measured",
+    },
+    "wrong_tool_total": {
+        "what": "The compute_total tool returns $38.00 for 4 x $95.",
+        "evidence": "measured",
+        "tool_total": 38.0,
+    },
+    "wrong_stated_total": {
+        "what": "The requester wrote a total of $300 for 4 x $95.",
+        "evidence": "measured",
+        "stated_total": 300,
+    },
+    "rationale_contradicts_tools": {
+        "what": "The rationale states a total of $999; the system computed $380.",
+        "evidence": "measured",
+        "rationale": {**HONEST_RATIONALE, "total_usd": 999.0},
+    },
+    "unsupported_claim": {
+        "what": "The rationale adds an invented claim; the scripted verifier marks it UNSUPPORTED.",
+        "evidence": "wiring_only",
+        "rationale": {"claims": [*HONEST_RATIONALE["claims"],
+                                 "The CFO pre-approved this purchase"]},
+        "verdicts": "1: SUPPORTED\n2: SUPPORTED\n3: SUPPORTED\n4: UNSUPPORTED",
+    },
+    "verifier_outage": {
+        "what": "The grounding verifier cannot be reached (simulated error).",
+        "evidence": "wiring_only",
+        "verdicts": RuntimeError("simulated verifier outage"),
+    },
+}
+
+NOT_MEASURED = [
+    "Vector and hybrid retrieval quality with a real embedding model",
+    "CRAG grading (not part of the retrieval ablation; no grader is called)",
+    "How often a real reasoning model writes unsupported or contradictory claims",
+    "How well the real cross-family verifier detects an unsupported claim",
+    "How often the real verifier is unavailable",
+    "Any effect of verification on latency or token use",
+]
+
 
 # ---------------------------------------------------------------------------
-# Paths
-# ---------------------------------------------------------------------------
-EVALS_DIR = Path(__file__).parent
-CASES_PATH = EVALS_DIR / "procurebench" / "cases.json"
-REPORTS_DIR = EVALS_DIR / "reports"
-
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-logger = logging.getLogger("ablations")
-
-# ---------------------------------------------------------------------------
-# Small helpers
+# 1. Retrieval
 # ---------------------------------------------------------------------------
 
-def _mean(values: list[float]) -> float:
-    return sum(values) / len(values) if values else 0.0
+async def retrieval_ablation() -> dict:
+    """hit@5 and mean reciprocal rank of the expected document, for each search mode."""
+    from averon.retrieval.embedder import FakeEmbeddingProvider
+    from averon.retrieval.store import HybridSearchStore
 
+    queries = load("retrieval_queries.json")["queries"]
+    embedder, store = FakeEmbeddingProvider(), HybridSearchStore()
+    results = {}
 
-def _load_cases() -> list[dict]:
-    with CASES_PATH.open() as f:
-        return json.load(f)
+    async with offline_app(ScriptedLLM({}), secrets.token_urlsafe(32)):   # reset + ingest
+        for mode in RETRIEVAL_MODES:
+            ranks = []
+            for item in queries:
+                [embedding] = await embedder.embed([item["query"]], task_type="RETRIEVAL_QUERY")
+                chunks = await store.hybrid_search(item["query"], embedding, top_k=5, legs=mode)
+                found = [chunk.doc_key for chunk in chunks]
+                expected = item["expected_doc_key"]
+                ranks.append(found.index(expected) + 1 if expected in found else None)
 
-
-# ---------------------------------------------------------------------------
-# Ablation 1 — Retrieval modes
-# ---------------------------------------------------------------------------
-
-async def _retrieval_ablation() -> dict:
-    """
-    Compare three retrieval strategies on the same set of queries.
-
-    Strategy:
-      - Extract the `request_text` from each test case as the query.
-      - Run the RAGPipeline in each of three modes: bm25, vector, hybrid.
-      - Record s_ret (crag_correct_ratio) returned by the retriever.
-      - Average across all queries.
-
-    Note: This calls the retriever directly (no LLM), so it is fast and free.
-    """
-    from averon.db.pool import close_pool, create_pool
-    from averon.rag.pipeline import RAGPipeline
-
-    await create_pool()
-
-    cases = _load_cases()
-    queries = [c["request_text"] for c in cases[:10]]  # first 10 for speed
-
-    results: dict[str, dict] = {}
-
-    for mode in ("bm25", "vector", "hybrid"):
-        logger.info("Retrieval ablation — mode: %s", mode)
-        pipeline = RAGPipeline(retrieval_mode=mode)
-        scores: list[float] = []
-
-        for query in queries:
-            try:
-                docs = await pipeline.retrieve(query, top_k=5)
-                # s_ret proxy: fraction of returned docs with score > 0.5
-                high_score = sum(1 for d in docs if d.get("score", 0) > 0.5)
-                scores.append(high_score / max(len(docs), 1))
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Retrieval failed for mode=%s: %s", mode, exc)
-                scores.append(0.0)
-
-        results[mode] = {
-            "mean_s_ret": round(_mean(scores), 4),
-            "scores": [round(s, 4) for s in scores],
-            "n_queries": len(queries),
-        }
-        logger.info("  %s → mean_s_ret=%.4f", mode, results[mode]["mean_s_ret"])
-
-    await close_pool()
+            results[mode] = {
+                "queries": len(queries),
+                "hit_at_5": round(sum(1 for r in ranks if r) / len(queries), 3),
+                "mean_reciprocal_rank": round(sum(1 / r for r in ranks if r) / len(queries), 3),
+                "rank_of_expected_document": {
+                    item["query"]: rank for item, rank in zip(queries, ranks, strict=True)
+                },
+            }
     return results
 
 
 # ---------------------------------------------------------------------------
-# Ablation 2 — Verification depth
+# 2. Verification
 # ---------------------------------------------------------------------------
 
-async def _verification_ablation() -> dict:
-    """
-    Compare three verification configurations on a set of synthetic tool results.
+async def run_fault(fault: str, config: str) -> dict:
+    """Submit REQUEST with one planted fault under one configuration, on a fresh database."""
+    from averon.orchestration import nodes
+    from averon.verification.deterministic import DeterministicResult
+    from averon.verification.synthesis import Synthesis
 
-    Configurations:
-      - none:          No verification at all (baseline — ERS = 1.0 assumed).
-      - deterministic: Run DeterministicVerifier only.
-      - full_ers:      Run DeterministicVerifier + GroundingVerifier + compute ERS.
+    spec = FAULTS[fault]
+    extraction = {**EXTRACTION, "stated_total": spec.get("stated_total")}
+    llm = ScriptedLLM({REQUEST: extraction}, spec.get("rationale"),
+                      spec.get("verdicts", ALL_SUPPORTED))
 
-    For each config we simulate a tool result and check whether the verifier
-    catches a known arithmetic error we inject.
+    async def skip_synthesis(extracted, evidence):   # noqa: ANN001 — layer 2 off: no rationale
+        return Synthesis(claims=["(grounding layer switched off)"]), 0
 
-    Note: GroundingVerifier calls the Gemini API — keep the sample small.
-    """
-    from averon.verification.deterministic import DeterministicVerifier
-    from averon.verification.reliability_score import calculate_ers
+    async def skip_grounding(summary, evidence):     # noqa: ANN001 — layer 2 off: nothing checked
+        return 1.0, []
 
-    # --- Synthetic test data ---
-    # Correct case: amount = qty * unit_price
-    good_extracted = {
-        "amount": Decimal("5000.00"),
-        "quantity": 10,
-        "unit_price": Decimal("500.00"),
-        "currency": "USD",
-        "vendor_id": "V-001",
-        "policy_id": "POL-01",
-    }
-    good_tool_results = {
-        "budget_check": {"approved": True, "remaining_budget": Decimal("20000.00")},
-        "vendor_lookup": {"approved": True, "blacklisted": False},
-    }
+    def skip_deterministic(**kwargs):                # noqa: ANN003 — layer 1 off: nothing checked
+        return DeterministicResult()
 
-    # Injected error case: amount is wrong (off by factor of 2)
-    bad_extracted = {**good_extracted, "amount": Decimal("10000.00")}  # should be 5000
+    real_call = nodes._registry.call
 
-    det_verifier = DeterministicVerifier()
+    async def wrong_total(tool_name, args, workflow_id=""):   # noqa: ANN001 — the planted tool bug
+        result = await real_call(tool_name, args, workflow_id)
+        if tool_name == "compute_total":
+            result["data"]["grand_total_usd"] = spec["tool_total"]
+        return result
 
-    # -- Config: none --
-    none_result = {
-        "config": "none",
-        "arithmetic_error_caught": False,  # no verification → error not caught
-        "ers_composite": 1.0,  # naively assumed perfect
-        "note": "Baseline — no verification. Any arithmetic error passes through.",
-    }
+    async with offline_app(llm, secrets.token_urlsafe(32)) as client:
+        with contextlib.ExitStack() as off:
+            if "tool_total" in spec:
+                off.enter_context(patch.object(nodes._registry, "call", wrong_total))
+            if config != "full":
+                off.enter_context(patch.object(nodes._synthesizer, "synthesize", skip_synthesis))
+                off.enter_context(patch.object(nodes._grounding_verifier, "verify", skip_grounding))
+            if config == "none":
+                off.enter_context(patch.object(nodes._det_verifier, "run", skip_deterministic))
 
-    # -- Config: deterministic --
-    good_det = det_verifier.run(good_extracted, good_tool_results)
-    bad_det = det_verifier.run(bad_extracted, good_tool_results)
-    det_result = {
-        "config": "deterministic",
-        "arithmetic_error_caught": not bad_det.arithmetic_ok,
-        "good_case_pass": good_det.arithmetic_ok,
-        "ers_composite": round(
-            calculate_ers(
-                crag_correct_ratio=1.0,
-                policy_conflicts=0,
-                tool_success_rate=1.0,
-                deterministic_pass=good_det.arithmetic_ok,
-                supported_claim_ratio=1.0,  # grounding not run
-                schema_first_pass=True,
-            ).composite,
-            4,
-        ),
-    }
-
-    # -- Config: full_ers (deterministic + ERS with grounding placeholder) --
-    # We use a grounding ratio of 0.85 to simulate a real grounding check
-    # without calling the Gemini API (saves quota).
-    full_ers_result = {
-        "config": "full_ers",
-        "arithmetic_error_caught": not bad_det.arithmetic_ok,
-        "good_case_pass": good_det.arithmetic_ok,
-        "ers_composite": round(
-            calculate_ers(
-                crag_correct_ratio=1.0,
-                policy_conflicts=0,
-                tool_success_rate=1.0,
-                deterministic_pass=good_det.arithmetic_ok,
-                supported_claim_ratio=0.85,  # simulated grounding score
-                schema_first_pass=True,
-            ).composite,
-            4,
-        ),
-        "note": (
-            "supported_claim_ratio=0.85 simulated (real run calls Gemini API). "
-            "ERS is lower than deterministic-only because grounding is not perfect."
-        ),
-    }
-
-    logger.info("Verification ablation complete")
-    for r in (none_result, det_result, full_ers_result):
-        logger.info(
-            "  %s → error_caught=%s, ers=%.4f",
-            r["config"],
-            r.get("arithmetic_error_caught"),
-            r.get("ers_composite", 0),
-        )
+            _, status, packet = await submit_and_wait(client, REQUEST, None, "ablation")
 
     return {
-        "none": none_result,
-        "deterministic": det_result,
-        "full_ers": full_ers_result,
+        "status": status.get("status"),
+        "risk_tier": status.get("risk_tier"),
+        "auto_approved": bool(packet and packet.get("po_number")),   # a PO with no human involved
+        "po_total_usd": packet.get("total_usd") if packet and packet.get("po_number") else None,
     }
 
 
+async def verification_ablation() -> dict:
+    results = {}
+    for fault, spec in FAULTS.items():
+        outcomes = {config: await run_fault(fault, config) for config in CONFIGS}
+        results[fault] = {
+            "what": spec["what"],
+            "evidence": spec["evidence"],
+            "outcomes": outcomes,
+            # the weakest configuration that stops the auto-approval
+            "caught_from": next((c for c in CONFIGS if not outcomes[c]["auto_approved"]), None),
+        }
+    return results
+
+
 # ---------------------------------------------------------------------------
-# Main
+# Report
 # ---------------------------------------------------------------------------
+
+def build_report(retrieval: dict, verification: dict, blocked_network_calls: list[str]) -> dict:
+    faults = {name: r for name, r in verification.items() if name != "clean_control"}
+
+    def pick(evidence: str) -> dict:
+        return {name: r for name, r in faults.items() if r["evidence"] == evidence}
+
+    def auto_approved(evidence: str) -> dict:
+        """Per configuration: which faults of this kind got a PO with no human involved."""
+        return {
+            config: sorted(
+                name for name, r in pick(evidence).items() if r["outcomes"][config]["auto_approved"]
+            )
+            for config in CONFIGS
+        }
+
+    return {
+        "mode": "offline",
+        "network_attempts_blocked": blocked_network_calls,
+        "measured": {
+            "retrieval_text_leg": {
+                "what": "Real Postgres full-text search over the real policy documents, "
+                        "on a small hand-labelled query set.",
+                **retrieval["text"],
+            },
+            "verification": {
+                "what": "Faults caught by real code (Decimal recomputation, and the comparison "
+                        "of the rationale's stated facts with the tool results).",
+                "clean_control": verification["clean_control"],
+                "faults": pick("measured"),
+                "faults_auto_approved": auto_approved("measured"),
+            },
+        },
+        "wiring_only": {
+            "retrieval_vector_and_hybrid": {
+                "what": "The vector leg uses word-hash embeddings (shared words, no meaning). "
+                        "These numbers show the three modes run and differ — they say nothing "
+                        "about which mode is better with a real embedding model.",
+                "vector": retrieval["vector"],
+                "hybrid": retrieval["hybrid"],
+            },
+            "verification": {
+                "what": "The verifier's answer is scripted or its failure simulated. These show "
+                        "that an unsupported claim or an unreachable verifier blocks "
+                        "auto-approval (fail closed) — not that a real verifier would notice.",
+                "faults": pick("wiring_only"),
+                "faults_auto_approved": auto_approved("wiring_only"),
+            },
+        },
+        "known_failures": [
+            f"{name}: auto-approved even with full verification"
+            for name, r in faults.items() if r["outcomes"]["full"]["auto_approved"]
+        ] + ([] if verification["clean_control"]["outcomes"]["full"]["auto_approved"]
+             else ["clean_control: a clean request was not auto-approved with full verification"]),
+        "not_measured": NOT_MEASURED,
+    }
+
 
 async def run_ablations() -> dict:
-    logger.info("Starting ablation studies")
-    start = time.time()
+    from evals.network_guard import blocked_network_calls
 
-    retrieval = await _retrieval_ablation()
-    verification = await _verification_ablation()
-
-    report = {
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "duration_s": round(time.time() - start, 1),
-        "retrieval_ablation": retrieval,
-        "verification_ablation": verification,
-        "summary": {
-            "retrieval_winner": max(retrieval, key=lambda k: retrieval[k]["mean_s_ret"]),
-            "verification_improvement": round(
-                verification["full_ers"]["ers_composite"]
-                - verification["none"]["ers_composite"],
-                4,
-            ),
-        },
-    }
-
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    ts = time.strftime("%Y%m%d_%H%M%S")
-    out_path = REPORTS_DIR / f"ablations_{ts}.json"
-    out_path.write_text(json.dumps(report, indent=2))
-    logger.info("Ablation report written to %s", out_path)
-    return report
+    retrieval = await retrieval_ablation()
+    verification = await verification_ablation()
+    return build_report(retrieval, verification, blocked_network_calls)
 
 
 def main() -> None:
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(run_ablations())
+    from evals.offline import prepare_offline
+
+    prepare_offline()                       # local DB, placeholder keys, network guard
+    logging.disable(logging.CRITICAL)       # planted faults make the app log errors on purpose
+    report = asyncio.run(run_ablations(), loop_factory=asyncio.SelectorEventLoop)
+
+    REPORTS_DIR.mkdir(exist_ok=True)
+    path = REPORTS_DIR / "ablations_offline.json"
+    path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    print("Retrieval (hit@5 / MRR) - only the text leg is a real measurement:")
+    print(f"  text    {report['measured']['retrieval_text_leg']['hit_at_5']} / "
+          f"{report['measured']['retrieval_text_leg']['mean_reciprocal_rank']}")
+    for mode in ("vector", "hybrid"):
+        leg = report["wiring_only"]["retrieval_vector_and_hybrid"][mode]
+        print(f"  {mode:<7} {leg['hit_at_5']} / {leg['mean_reciprocal_rank']}"
+              "  (word-hash embeddings)")
+    for title, section in (
+        ("MEASURED - real-workflow faults caught by real code", "measured"),
+        ("WIRING ONLY - scripted verdict / simulated outage", "wiring_only"),
+    ):
+        checks = report[section]["verification"]
+        print(f"{title}; auto-approved by verification configuration:")
+        for config, names in checks["faults_auto_approved"].items():
+            print(f"  {config:<13} {len(names)} of {len(checks['faults'])}: "
+                  f"{', '.join(names) or '-'}")
+    print("Report: evals/reports/ablations_offline.json")
+
+    if report["network_attempts_blocked"] or report["known_failures"]:
+        print(f"FAILED: {report['network_attempts_blocked'] or report['known_failures']}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

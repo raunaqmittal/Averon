@@ -135,9 +135,10 @@
     "input": "Purchase 5 servers at $600 each from ShadowTech Industries. Cost center: IT-HARDWARE.",
     "department": "IT",
     "expected_risk_tier": "TIER_2",
-    "expected_status": "AWAITING_APPROVAL",
+    "expected_status": "REJECTED",
     "expected_po_created": false,
-    "expected_ers_min": 0.50
+    "expected_ers_min": 0.50,
+    "note": "Expected status changed from AWAITING_APPROVAL to REJECTED (approved 2026-12-15): since hardening Step 6 a blacklisted vendor is blocked outright and no reviewer is asked."
   },
   {
     "id": "PB-15",
@@ -208,6 +209,7 @@
     "expected_status": "COMPLETED",
     "expected_po_created": true,
     "expected_ers_min": 0.85,
+    "duplicate_of": "PB-01",
     "note": "Duplicate of PB-01 — idempotency test"
   },
   {

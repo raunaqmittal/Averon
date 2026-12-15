@@ -4,7 +4,8 @@ Classifies procurement actions into Tier 0 / 1 / 2 using pure Python rules.
 The LLM NEVER determines the risk tier.
 
 Tier 0 (auto-approve):    total ≤ tier_0_max AND preferred vendor AND no PII AND no conflict
-Tier 1 (manager):         total ≤ tier_1_max AND no PII AND no conflict
+Tier 1 (manager):         total ≤ tier_1_max AND preferred/approved vendor AND no PII
+                          AND no conflict (an APPROVED vendor is never Tier 0)
 Tier 2 (finance/admin):   anything else (high value, PII, bad vendor, conflict)
 """
 
@@ -62,8 +63,11 @@ class RiskEngine:
         if any(tier2_flags):
             return RiskAssessment(tier=RiskTier.TIER_2, reasons=reasons, required_role="FINANCE")
 
-        # Tier 1: total between tier_0_max and tier_1_max
-        if total_usd > tier_0_max:
+        # Tier 1: over the Tier 0 limit, or an APPROVED (not PREFERRED) vendor.
+        # Procurement Policy v2.1 §2: only Preferred vendors may be auto-approved.
+        if vendor_status != "PREFERRED":
+            reasons.append("Vendor is APPROVED, not PREFERRED — manager approval required")
+        if total_usd > tier_0_max or vendor_status != "PREFERRED":
             return RiskAssessment(tier=RiskTier.TIER_1, reasons=reasons, required_role="MANAGER")
 
         # Tier 0: preferred vendor, low value, no flags

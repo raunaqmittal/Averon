@@ -116,6 +116,21 @@ class TestRiskEngine:
         assert result.required_role is None
         assert result.reasons == []
 
+    @pytest.mark.parametrize(("vendor_status", "tier", "role"), [
+        ("PREFERRED", RiskTier.TIER_0, None),
+        ("APPROVED", RiskTier.TIER_1, "MANAGER"),   # Procurement Policy v2.1 §2
+    ])
+    def test_only_a_preferred_vendor_is_auto_approved(self, vendor_status, tier, role):
+        """Same $275 purchase: PREFERRED is Tier 0, APPROVED needs a manager."""
+        result = self.engine.classify(
+            total_usd=275.0,
+            vendor_status=vendor_status,
+            handles_pii=False,
+            budget_sufficient=True,
+            policy_conflict_detected=False,
+        )
+        assert (result.tier, result.required_role) == (tier, role)
+
     def test_tier_1_mid_value(self):
         result = self.engine.classify(
             total_usd=1200.0,
