@@ -50,7 +50,7 @@ It is vital to keep **LangGraph** and **LangSmith** conceptually and functionall
 |---|---|---|
 | `llm_tier_fast` | `groq/llama-3.1-8b-instant` | Intent extraction, CRAG chunk grading |
 | `llm_tier_reasoning` | `groq/llama-3.3-70b-versatile` | DAG planning, final synthesis |
-| `llm_tier_verifier` | `gemini/gemini-2.0-flash-lite` | Cross-family hallucination check (Gemini checks Groq) |
+| `llm_tier_verifier` | `gemini/gemini-3.5-flash-lite` | Cross-family hallucination check (Gemini checks Groq) |
 | `llm_tier_guard` | `groq/llama-prompt-guard-2-86m` | Prompt injection guard (configured in `config.py`; middleware guard pending) |
 
 ---

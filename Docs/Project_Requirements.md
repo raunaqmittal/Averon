@@ -33,7 +33,7 @@ To maintain clean modular boundaries:
 
 ## 4. Google GenAI SDK Architectural Requirement
 
-- **Active SDK:** **`google-genai`** (`from google import genai`), used in `src/averon/retrieval/embedder.py` (`text-embedding-004`, 768-dim `halfvec`).
+- **Active SDK:** **`google-genai`** (`from google import genai`), used in `src/averon/retrieval/embedder.py` (model from `settings.embedding_model`, default `gemini-embedding-001`, 768-dim `halfvec`).
 - **Deprecated Legacy SDK:** `google-generativeai` is officially deprecated by Google and is completely absent from project dependencies and source code.
 
 ---

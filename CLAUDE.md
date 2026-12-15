@@ -55,7 +55,8 @@ Never trade essential security, validation, reliability or test coverage for few
 |---|---|---|
 | `llm_tier_fast` | `groq/llama-3.1-8b-instant` | Intent extraction, CRAG chunk grading |
 | `llm_tier_reasoning` | `groq/llama-3.3-70b-versatile` | DAG planning, final synthesis |
-| `llm_tier_verifier` | `gemini/gemini-2.0-flash-lite` | Cross-family hallucination check |
+| `llm_tier_verifier` | `gemini/gemini-3.5-flash-lite` | Cross-family hallucination check |
+| `embedding_model` | `gemini-embedding-001` | Policy and query embeddings at 768 dimensions, normalised in code. Changing it requires clearing and re-ingesting every policy document (`Docs/deployment.md`) |
 | `llm_tier_guard` | `groq/llama-prompt-guard-2-86m` | Prompt-injection screening of every request before extraction (`screen_for_injection` in `planner/extractor.py`); only a clean verdict allows auto-approval |
 
 ## Project Structure
@@ -123,9 +124,9 @@ Employee submits a natural-language purchase request. The agent:
 
 ## Implementation Status & Known Verification State
 
-**Hardening roadmap Steps 0–14 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
+**Hardening roadmap Steps 0–15 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
 
-**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **454 backend tests pass** (150 unit, 28 integration, 165 workflow, 111 security) and 22 frontend tests; `ruff` clean; `mypy` 0 errors.
+**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **462 backend tests pass** (151 unit, 28 integration, 172 workflow, 111 security) and 22 frontend tests; `ruff` clean; `mypy` 0 errors.
 
 | Roadmap step | What it delivered | Status |
 |---|---|---|
@@ -144,12 +145,14 @@ Employee submits a natural-language purchase request. The agent:
 | 12 | CI runs every suite against a Postgres service, lints `evals/` + `scripts/`, runs the offline ProcureBench gate and uploads its report. GitHub Actions run #16 on commit `1e344b3`: both jobs green, report artifact uploaded | ✅ Done |
 | 13 | Read endpoints for the UI: workflow list, stats, allow-listed trace (budget figures for reviewers only), reviewer inbox, document list | ✅ Done |
 | 14 | Frontend rebuild (all pages above, API-key sign-in, role-based navigation); reviewer inbox also returns item, quantity, unit price and currency | ✅ Done |
-| 15–17 | Docker/deploy fixes, deployment, final docs | ⏳ Next |
+| 15 | Docker/Render/env fixes (`$PORT`, pinned `uv`, no prepared statements through the pooler, CORS without credentials), model defaults updated (`gemini-3.5-flash-lite`, `gemini-embedding-001`), Docker build job in CI, local load and memory test (`scripts/load_test.py`) | ✅ Done |
+| 16–17 | Deployment, final docs | ⏳ Next |
 
 **Still true — do not assume otherwise:**
 - ProcureBench and the ablations have only run offline: extraction, grading, grounding verdicts and ERS inputs are scripted, so they say nothing about real LLM or embedding quality.
 - Retrieval quality with real embeddings and a real grader is unmeasured, and the guard model's real reply format is unverified (both read conservatively; Steps 11 / 16).
 - No real LLM call has been made by the new code paths; nothing is deployed; migrations 002–004 are not on Neon and no users are seeded there.
+- The policy chunks on Neon were embedded with the retired `text-embedding-004`. They must be cleared and re-ingested with `gemini-embedding-001` before retrieval is used there — old and new vectors must never be mixed (`Docs/deployment.md`).
 - The frontend has only been built and unit-tested (API client). It has never been clicked through against a running backend. Tooling: Vite 7.3 and Vitest 4.1, `npm audit` clean.
 - Tests must never reach any external service. `tests/conftest.py` installs the network guard from `evals/network_guard.py` (localhost only) that fails a test on any outside connection attempt, even a swallowed one; the offline eval scripts install the same guard. Fake the gateway (`FakeGateway`) instead. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows and on Linux (GitHub Actions run #16).
 
@@ -171,7 +174,7 @@ npm test          # Vitest (API client)
 
 # Tests need a local pgvector Postgres on port 5433 (integration + workflow suites):
 #   PowerShell: $env:AVERON_DB_PORT = "5433"; docker compose up db -d
-uv run pytest tests/ -v          # all 454 tests
+uv run pytest tests/ -v          # all 462 tests
 
 # Unit tests only (no database needed)
 uv run pytest tests/unit/ -v

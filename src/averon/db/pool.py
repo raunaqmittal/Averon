@@ -51,6 +51,9 @@ async def create_pool() -> AsyncConnectionPool:
         # open=False: pool opens lazily on first request.
         # This prevents startup failure when Neon is cold-waking (300-500ms).
         open=False,
+        # No server-side prepared statements: NEON_POOL_URL goes through PgBouncer, where
+        # the next query may land on a different server connection (same as the checkpoint pool).
+        kwargs={"prepare_threshold": None},
     )
     await _pool.open(wait=True, timeout=10.0)
     logger.info("Database connection pool ready")

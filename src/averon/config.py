@@ -49,11 +49,16 @@ class Settings(BaseSettings):
     llm_tier_reasoning: str = "groq/llama-3.3-70b-versatile"
     """Strongest model. Used for: DAG planning, final synthesis."""
 
-    llm_tier_verifier: str = "gemini/gemini-2.0-flash-lite"
+    llm_tier_verifier: str = "gemini/gemini-3.5-flash-lite"
     """Cross-family verifier (Gemini checks Groq output — no same-model bias)."""
 
     llm_tier_guard: str = "groq/llama-prompt-guard-2-86m"
     """Lightweight prompt injection guard."""
+
+    embedding_model: str = "gemini-embedding-001"
+    """Gemini embedding model (google-genai SDK name, no provider prefix). Vectors are
+    requested at 768 dimensions. CHANGING THIS MODEL REQUIRES RE-INGESTING EVERY POLICY
+    DOCUMENT: vectors from two models must never be mixed (see Docs/deployment.md)."""
 
     # -------------------------------------------------------------------------
     # LLM API Keys

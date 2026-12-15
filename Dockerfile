@@ -12,7 +12,8 @@ FROM python:3.13-slim AS builder
 WORKDIR /app
 
 # Install uv (fast Python package manager)
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
+# Pinned (same version as local development) so builds are repeatable
+COPY --from=ghcr.io/astral-sh/uv:0.11.6 /uv /bin/uv
 
 # Copy dependency manifest only (cache layer)
 COPY pyproject.toml uv.lock* ./
@@ -53,8 +54,8 @@ EXPOSE 8000
 # Async concurrency handles multiple simultaneous requests.
 # Note: uvloop is Linux-only — uvicorn[standard] picks it up automatically
 # when available; no need to specify --loop uvloop here.
-CMD ["uvicorn", "averon.api.main:app", \
-     "--host", "0.0.0.0", \
-     "--port", "8000", \
-     "--workers", "1", \
-     "--log-level", "info"]
+#
+# Render tells the container which port to listen on through $PORT (8000 if unset).
+# The shell expands the variable; `exec` makes uvicorn the main process so it
+# receives the stop signal directly.
+CMD ["sh", "-c", "exec uvicorn averon.api.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --log-level info"]

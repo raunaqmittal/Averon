@@ -106,3 +106,17 @@ jobs:
       - name: Build
         run: npm run build
         working-directory: frontend
+
+  # Build the production image so a broken Dockerfile is caught before deploy day.
+  # Build ONLY: nothing is pushed to a registry, nothing is deployed, no secrets are used.
+  build-docker:
+    name: Build Docker Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t averon-api:ci .

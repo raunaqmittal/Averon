@@ -4,14 +4,14 @@
 
 ---
 
-## Current State — Hardening Roadmap (Steps 0–14 of 17 complete)
+## Current State — Hardening Roadmap (Steps 0–15 of 17 complete)
 
 The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap is fixing this, one step at a time, with tests against a real Postgres.
 
 ### Verified now (2026-12-15)
 
 ```
-uv run pytest tests/ -q                           ✅  454 passed  (150 unit · 28 integration · 165 workflow · 111 security)
+uv run pytest tests/ -q                           ✅  462 passed  (151 unit · 28 integration · 172 workflow · 111 security)
 uv run ruff check src/ tests/ evals/ scripts/     ✅  All checks passed
 uv run mypy src/averon/ --ignore-missing-imports  ✅  Success: no issues found in 59 source files
 ```
@@ -41,6 +41,7 @@ A network guard (`evals/network_guard.py`, installed by `tests/conftest.py` and 
 | 12 | CI: `pgvector` Postgres service on `localhost:5433`, every suite with `-m "not live"`, lint of `evals/` and `scripts/`, offline ProcureBench gate, report uploaded as an artifact | GitHub Actions run #16 on commit `1e344b3`: both jobs green, one artifact; local Linux container 419 passed, 3 Windows-only skips |
 | 13 | Read endpoints: `GET /workflows` (paged, status filter; requesters see only their own), `GET /workflows/stats` (reviewers), `GET /workflows/{id}/trace` (tool steps + audit timeline; only allow-listed fields of the expected type, no free text; budget figures for reviewers only), real `GET /approvals/pending` (same authority rules as deciding), `GET /documents` (metadata only) | A late budget failure shows "Insufficient budget in IT-HARDWARE for $504.00"; a planted raw exception, an unlisted field, an unknown tool and an unknown event all come back empty or generic; a requester sees only `cost_center` and `available_usd` of a budget check; a manager's inbox omits finance-level and own requests |
 | 14 | Frontend rebuild: API-key sign-in (`sessionStorage`), role-based navigation, submit with one Idempotency-Key per form, request list and detail with trace, reviewer inbox and decision page, statistics, policies; polling only while `RUNNING`; safe error messages. Reviewer inbox also returns item, quantity, unit price and currency. Vite 7.3.8, Vitest 4.1.12; CI frontend job on Node 24 with `npm ci`, `npm test`, `npm run build` | 22 Vitest tests of the API client pass; production build passes; `npm audit` 0 vulnerabilities; a requester gets 403 on the inbox. Not yet run against a live backend |
+| 15 | Container listens on `$PORT`; `uv` pinned to 0.11.6; application pool no longer uses server-side prepared statements (PgBouncer); CORS never allows credentials; embedding model moved to `settings.embedding_model`; defaults updated to `gemini/gemini-3.5-flash-lite` and `gemini-embedding-001` (768 dimensions requested, each vector L2-normalised and size-checked); `.env.example` and `render.yaml` cleaned; `frontend/.nvmrc` pins Node 24 for Cloudflare Pages; build-only Docker job in CI; `scripts/load_test.py` | Image builds (1.04 GB). Read-only load test of the production image, 1 worker, 512 MiB limit, internal network with no route to any provider: idle 251 MiB, peak 256 MiB, 0 OOM events, 0 non-200 responses in 35,149 requests (no CPU limit: p95 9 ms at 5 clients, 98 ms at 50) and 2,317 requests (0.1 CPU: p95 197 ms at 5 clients, 2.2 s at 50). Memory during real LLM calls not measured |
 
 ### Step 11 results (offline — 2026-12-15)
 
@@ -109,14 +110,16 @@ Run with `uv run python evals/run_eval.py` and `uv run python evals/ablations.py
 | 🟠 | **Approval expiry is not enforced.** `expires_at` (48 hours) is stored and shown in the reviewer inbox, but a request can still be approved after it, the inbox does not hide it, and nothing sets `EXPIRED`. Procurement Policy v2.1 §2 says such a request is auto-rejected. The PO step still re-checks budget and vendor status, so the gap is a late approval, not an unchecked purchase. | not scheduled |
 | 🟡 | Token count excludes the grounding verifier call. Each workflow now makes up to six LLM calls (guard, extraction, plan, grading, synthesis, verification). | 16 |
 | 🟡 | `recover_runs()` assumes a single app instance (correct for Render's one worker). | not scheduled |
-| 🟡 | `Dockerfile` hardcodes port 8000; `.env.example` has stale `LANGFUSE_*` vars and no `CORS_ALLOWED_ORIGINS`; dev CORS combines `*` with credentials; embedding model name is hardcoded; `text-embedding-004` / `gemini-2.0-flash-lite` availability not re-confirmed. | 15 |
+| 🔴 | **The policy corpus on Neon must be cleared and re-ingested before retrieval is used there.** It was embedded with `text-embedding-004`, which Google has shut down; the code now uses `gemini-embedding-001` at 768 dimensions. Old and new vectors must never be mixed. Procedure: `Docs/deployment.md`. | 16 |
+| 🟠 | The new model defaults (`gemini/gemini-3.5-flash-lite` for the verifier, `gemini-embedding-001` for embeddings) were checked against Google's documentation only; no call has been made. `gemini-embedding-001` has an official earliest shutdown date of 14 May 2028 on Google's deprecation page, with `gemini-embedding-2` named as its successor; moving to it later means another full clear and re-ingestion of the policy corpus. The Groq model names were not re-checked. | 16 |
+| 🟠 | Cold start: with a 0.1 CPU limit the production container took about 110 s to answer `/health` locally (9 s with no CPU limit). The frontend warm-up banner gives up after 60 s. Render's shared CPU may behave differently. | 16 |
+| 🟡 | `data/policies/` is not in the Docker image, so `seed_db.py` and `ingest.py` must be run from a developer machine against Neon. | — |
 | 🟡 | The raw request text is stored in `audit_logs` — acceptable for synthetic data only. | — |
 
 ### Remaining steps
 
 | Step | Work |
 |---|---|
-| 15 | Dockerfile / render / env fixes; load and memory test |
 | 16 | Deploy, smoke test, live ProcureBench |
 | 17 | Final documentation pass |
 
@@ -446,12 +449,12 @@ These numbers are kept for the record. The current snapshot and the open issue l
 
 | Suite | Files | Tests | Needs |
 |---|---|---|---|
-| `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification`, `test_verification_step8` | 150 | nothing |
+| `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification`, `test_verification_step8` | 151 | nothing |
 | `tests/integration/` | `test_db_setup`, `test_startup`, `test_purchase_orders` | 28 | local Postgres |
-| `tests/workflow/` | `test_graph_execution`, `test_approval_flow`, `test_persistence`, `test_budget_and_edits`, `test_verification_flow`, `test_retrieval`, `test_limits_and_guard`, `test_evals` | 165 | local Postgres |
+| `tests/workflow/` | `test_graph_execution`, `test_approval_flow`, `test_persistence`, `test_budget_and_edits`, `test_verification_flow`, `test_retrieval`, `test_limits_and_guard`, `test_evals` | 172 | local Postgres |
 | `tests/security/` | `test_auth`, `test_network_guard`, `test_read_endpoints` | 111 | local Postgres |
 | `tests/fault_injection/` | — | 0 | (planned) |
-| **Total** | | **454** | |
+| **Total** | | **462** | |
 
 Existing tests changed during hardening (none were loosened):
 - `test_planner.py` — all tests now build a real `LLMGateway` and fake only the network call.

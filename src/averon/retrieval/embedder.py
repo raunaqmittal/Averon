@@ -1,5 +1,9 @@
 """
-Embedding provider — wraps Gemini text-embedding-004 (768-dim).
+Embedding provider — wraps the Gemini embedding model named in settings.embedding_model,
+asked for 768 dimensions (the size of the halfvec column).
+
+A reduced-size vector does not come back normalised, so each one is scaled to length 1
+here, and its size is checked before it is returned for storage or search.
 
 Rule: Only synthetic/redacted data may be sent to free-tier Gemini.
       In production, replace with a paid embedding provider for real data.
@@ -10,13 +14,15 @@ Usage:
 """
 
 import asyncio
+import math
 import re
 import zlib
 
 from google import genai  # google-genai SDK (replaces deprecated google-generativeai)
 from google.genai import types as genai_types
 
-EMBEDDING_MODEL = "text-embedding-004"
+from averon.config import get_settings
+
 EMBEDDING_DIM = 768
 # Gemini free tier allows up to 100 texts per batch call
 BATCH_SIZE = 100
@@ -32,16 +38,27 @@ class EmbeddingProvider:
         raise NotImplementedError
 
 
+def normalize(vector: list[float]) -> list[float]:
+    """Scale a vector to length 1 (L2). Raises if it has the wrong size or is all zeros."""
+    if len(vector) != EMBEDDING_DIM:
+        raise RuntimeError(f"Expected a {EMBEDDING_DIM}-value embedding, got {len(vector)}")
+    length = math.sqrt(sum(value * value for value in vector))
+    if length == 0:
+        raise RuntimeError("Embedding is all zeros — cannot be normalised")
+    return [value / length for value in vector]
+
+
 class GeminiEmbeddingProvider(EmbeddingProvider):
     """
-    Embeds text using Gemini text-embedding-004 (768-dim halfvec).
+    Embeds text with the Gemini model in settings.embedding_model (768-dim halfvec).
 
     Free tier note: batches up to 100 texts per call.
     For large ingestion runs, we batch automatically.
     """
 
-    def __init__(self, api_key: str):
+    def __init__(self, api_key: str, model: str | None = None):
         self._client = genai.Client(api_key=api_key)
+        self._model = model or get_settings().embedding_model
 
     async def embed(
         self, texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT"
@@ -71,15 +88,17 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
     def _sync_embed(self, texts: list[str], task_type: str) -> list[list[float]]:
         """Synchronous Gemini API call (google-genai SDK is sync for embeddings)."""
         result = self._client.models.embed_content(
-            model=EMBEDDING_MODEL,
+            model=self._model,
             contents=texts,
-            config=genai_types.EmbedContentConfig(task_type=task_type),
+            config=genai_types.EmbedContentConfig(
+                task_type=task_type, output_dimensionality=EMBEDDING_DIM
+            ),
         )
         # result.embeddings is a list of ContentEmbedding objects
         vectors = [list(e.values or []) for e in result.embeddings or []]
         if len(vectors) != len(texts):
             raise RuntimeError(f"Expected {len(texts)} embeddings, got {len(vectors)}")
-        return vectors
+        return [normalize(vector) for vector in vectors]   # also checks each has 768 values
 
 
 class FakeEmbeddingProvider(EmbeddingProvider):

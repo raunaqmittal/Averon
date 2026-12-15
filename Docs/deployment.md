@@ -25,17 +25,60 @@ Neon Serverless PostgreSQL    ← Postgres + pgvector + LangGraph checkpoints
 
 ---
 
-## Pre-Deployment Code Note (Checked 2026-12-15)
+## Deployment State (checked 2026-12-15)
 
-**Hardening roadmap Steps 0–6 of 17 complete (2026-12-15).** **The application is not ready to deploy yet.**
+**Nothing is deployed.** Hardening roadmap Steps 0–15 are done locally; deployment is Step 16.
 
-- **Verified locally:** 222 tests pass against a pgvector Postgres (LLM, embedding API and FX call faked); `ruff` clean; `mypy` 0 errors; the workflow runs end to end including approvals, edits, budget reservation and restart recovery.
-- **Blocking before any deployment:**
-  1. **The frontend sends no API key.** Every business route now requires one (roadmap Step 7 is done), so the current UI gets 401 on every call until the frontend step (Step 14).
-  2. **Migration `002_persistence.sql` is not applied to Neon.** The app will fail on PO creation without it (it adds the PO number sequence).
-  3. **`scripts/migrate.py` prints the database password** in its "Target:" line. Do not run it where the console is logged or shared until Step 7 fixes the redaction.
-  4. No real LLM call has been made by the current code paths; model IDs in `LLM_TIER_*` and the embedding model have not been re-confirmed.
-  5. `Dockerfile` listens on a fixed port 8000 rather than Render's `$PORT`; `.env.example` lacks `CORS_ALLOWED_ORIGINS` (Step 15).
+**Ready**
+- The Docker image builds and is built on every push by CI (build only — never pushed or deployed).
+- The container listens on Render's `$PORT` (8000 when unset), runs one worker, and stayed at about 256 MiB of the 512 MiB limit in a local read-only load test (see `Docs/progress.md`).
+- Every business route needs an API key; the frontend signs in with one.
+- CORS allows only `CORS_ALLOWED_ORIGINS` in production and never credentials.
+
+**Must be done before the service can work (Step 16)**
+1. **Apply migrations 002–004 to Neon** (`scripts/migrate.py`). Only 001 is applied there today.
+2. **Seed vendors, budgets and the demo users** (`scripts/seed_db.py` with the three `DEMO_*_API_KEY` values). No users exist on Neon, so every API call would return 401.
+3. **Re-embed the whole policy corpus** with the new embedding model — see "Embedding model change" below. This is mandatory.
+4. **Make the first real LLM calls.** No real Groq, Gemini or embedding call has ever been made by the current code. The model names in `LLM_TIER_*` and `EMBEDDING_MODEL` were checked against the providers' documentation only.
+5. **Set the real frontend URL** in `CORS_ALLOWED_ORIGINS` once Cloudflare Pages has assigned it.
+
+**Known limits to expect**
+- With a 0.1 CPU limit the container took about 110 seconds to answer `/health` locally. The frontend's warm-up banner waits 60 seconds, so the first load after a sleep may show "still waking up" before it works.
+- Memory and latency during real LLM calls have not been measured.
+
+### Seed and ingest are run from your own machine
+
+`data/policies/` is deliberately **not** in the Docker image, so `seed_db.py` (which reads `preferred_vendors.csv`) and `ingest.py` cannot run inside the Render container. Run them locally with `NEON_DATABASE_URL` pointing at Neon:
+
+```bash
+uv run python scripts/migrate.py     # all migrations; safe to re-run
+uv run python scripts/seed_db.py     # vendors, budgets, demo users (needs DEMO_*_API_KEY)
+uv run python scripts/ingest.py      # policy documents → embeddings (needs GEMINI_API_KEY)
+```
+
+### Embedding model change — mandatory full re-ingestion
+
+The embedding model changed from `text-embedding-004` (shut down by Google) to `gemini-embedding-001` at 768 dimensions. Vectors from two models live in different spaces: a query embedded with the new model cannot be compared with chunks embedded by the old one. **Old and new vectors must never be mixed.**
+
+The chunks on Neon were embedded with the old model. Re-running `ingest.py` overwrites existing chunks one at a time, so a run that stops half way would leave old and new vectors side by side. So clear first, then ingest:
+
+```sql
+-- 1. On Neon, once, before the new model is used (removes every chunk and document row)
+TRUNCATE knowledge_documents CASCADE;
+```
+
+```bash
+# 2. From your machine, with EMBEDDING_MODEL=gemini-embedding-001 (the default)
+uv run python scripts/ingest.py
+```
+
+```sql
+-- 3. Check: six documents, every chunk has an embedding
+SELECT COUNT(*) FROM knowledge_documents;                          -- 6
+SELECT COUNT(*) FROM document_chunks WHERE embedding IS NULL;      -- 0
+```
+
+Do the same again whenever `EMBEDDING_MODEL` is changed. Google's deprecation page gives `gemini-embedding-001` an earliest shutdown date of 14 May 2028 and names `gemini-embedding-2` as its successor, so this procedure will be needed again for that move. Until step 2 has finished, retrieval returns nothing and every request goes to a human reviewer (it fails safe, it does not auto-approve).
 
 ---
 
@@ -65,7 +108,7 @@ Neon Serverless PostgreSQL    ← Postgres + pgvector + LangGraph checkpoints
 # Set:
 #   Build command:  (empty — Docker handles it)
 #   Dockerfile:     ./Dockerfile
-#   Port:           8000
+#   Port:           leave unset — the container listens on Render's $PORT
 #   Health check:   /health
 ```
 
@@ -78,14 +121,14 @@ curl https://averon-api.onrender.com/health
 # Check readiness (DB connected)
 curl https://averon-api.onrender.com/ready
 
-# Run database migrations from a local machine. Applies 001 AND 002; both are safe to re-run.
+# Run database migrations from a local machine. Applies every migration (001–004); safe to re-run.
 # Re-run after every release that adds a migration file.
 uv run python scripts/migrate.py
 
 # Seed demo ERP data (one-time)
 uv run python scripts/seed_db.py
 
-# Ingest enterprise policy documents into pgvector (one-time)
+# Ingest enterprise policy documents into pgvector (first read "Embedding model change" above)
 uv run python scripts/ingest.py
 ```
 
@@ -164,8 +207,10 @@ docker compose up --build
 ## Production Checklist
 
 - [x] `mypy` clean and runtime wiring fixed (hardening Steps 1–3)
-- [ ] Authentication wired on all business routes (Step 7)
-- [ ] Migration `002_persistence.sql` applied to Neon
+- [x] Authentication on all business routes; frontend signs in with an API key (Steps 7, 14)
+- [x] Docker image builds, honours `$PORT`, fits in 512 MiB under read-only load (Step 15)
+- [ ] Migrations `002`–`004` applied to Neon
+- [ ] Policy corpus cleared and re-ingested with `gemini-embedding-001` (mandatory)
 - [ ] `APP_ENV=production` set on Render
 - [ ] All secrets set via Render dashboard (not committed to git)
 - [ ] `CORS_ALLOWED_ORIGINS` matches exact Cloudflare Pages URL
@@ -177,7 +222,7 @@ docker compose up --build
 - [ ] Health check passes: `curl https://averon-api.onrender.com/health`
 - [ ] Readiness check passes: `curl https://averon-api.onrender.com/ready`
 - [ ] Frontend `VITE_API_URL` points to Render backend URL
-- [ ] Local checks verified: lint ✅ · mypy ✅ · 222 tests against local Postgres ✅ · frontend build ✅ · live LLM run ❌ not done yet
+- [ ] Local checks verified: lint ✅ · mypy ✅ · backend tests against local Postgres ✅ · frontend tests and build ✅ · image build and load test ✅ · live LLM run ❌ not done yet
 
 ---
 

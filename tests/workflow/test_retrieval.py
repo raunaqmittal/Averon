@@ -5,10 +5,13 @@ REAL Postgres with the real policy files ingested (real parser, chunker and SQL 
 Embeddings are the offline word-hash vectors; the LLM is scripted.
 """
 
+from types import SimpleNamespace
+
 import pytest
 
+from averon.config import get_settings
 from averon.retrieval.crag import cited_policy_terms, find_policy_conflict
-from averon.retrieval.embedder import FakeEmbeddingProvider
+from averon.retrieval.embedder import FakeEmbeddingProvider, GeminiEmbeddingProvider
 from averon.retrieval.store import HybridSearchStore
 from tests.workflow.helpers import KEYBOARDS, MICE, SAAS_EUR, llm_plan, rows
 
@@ -67,6 +70,58 @@ async def test_vector_index_exists(app, clean_db):
     indexes = rows(clean_db, "SELECT indexdef FROM pg_indexes WHERE tablename = 'document_chunks'")
     assert any("USING hnsw" in i["indexdef"] and "halfvec_cosine_ops" in i["indexdef"]
                for i in indexes)
+
+
+# ---------------------------------------------------------------------------
+# Embedding provider (the API client is replaced — no network)
+# ---------------------------------------------------------------------------
+
+class _FakeEmbedClient:
+    """Stands in for the google-genai client: records the request, returns given vectors."""
+
+    def __init__(self, vectors: list[list[float]]) -> None:
+        self.vectors, self.requests = vectors, []
+        self.models = self
+
+    def embed_content(self, model, contents, config):  # noqa: ANN001
+        self.requests.append((model, contents, config))
+        return SimpleNamespace(embeddings=[SimpleNamespace(values=v) for v in self.vectors])
+
+
+def _provider(vectors: list[list[float]], model: str | None = None) -> GeminiEmbeddingProvider:
+    provider = GeminiEmbeddingProvider(api_key="test-key-not-real", model=model)
+    provider._client = _FakeEmbedClient(vectors)
+    return provider
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("task_type", ["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"])
+async def test_embedding_request_names_the_configured_model_768_dims_and_task_type(task_type):
+    provider = _provider([[3.0, 4.0] + [0.0] * 766])
+
+    [vector] = await provider.embed(["policy text"], task_type=task_type)
+
+    [(model, contents, config)] = provider._client.requests
+    assert model == get_settings().embedding_model == "gemini-embedding-001"
+    assert contents == ["policy text"]
+    assert (config.task_type, config.output_dimensionality) == (task_type, 768)
+    # A reduced-size vector is not normalised by the API: it is scaled to length 1 here
+    assert vector[:2] == [0.6, 0.8] and len(vector) == 768
+    assert sum(value * value for value in vector) == pytest.approx(1.0)
+
+
+@pytest.mark.unit
+async def test_embedding_model_can_be_set_without_code_changes():
+    provider = _provider([[1.0] * 768], model="some-other-embedding-model")
+    await provider.embed(["x"])
+    assert provider._client.requests[0][0] == "some-other-embedding-model"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad_vector", [[1.0] * 3072, [1.0] * 767, [], [0.0] * 768])
+async def test_wrong_size_or_empty_embedding_is_refused_before_it_can_be_stored(bad_vector):
+    with pytest.raises(RuntimeError):
+        await _provider([bad_vector]).embed(["policy text"])
 
 
 # ---------------------------------------------------------------------------

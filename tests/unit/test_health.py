@@ -26,3 +26,44 @@ async def test_health_no_db_required():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/health")
     assert response.status_code == 200
+
+
+@pytest.mark.unit
+async def test_cors_allows_only_the_configured_origin_and_never_credentials(monkeypatch):
+    """Auth is a Bearer header, so browsers are never told to send credentials (cookies).
+    In production only the configured frontend origin is allowed."""
+    from averon.api.main import create_app
+    from averon.config import get_settings
+
+    async def cors_headers(origin: str) -> dict:
+        app = create_app()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            preflight = await client.options("/api/v1/workflows", headers={
+                "Origin": origin, "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type,idempotency-key",
+            })
+            simple = await client.get("/health", headers={"Origin": origin})
+        return {**preflight.headers, **simple.headers}
+
+    frontend, stranger = "https://averon.pages.dev", "https://evil.example"
+    try:
+        monkeypatch.setenv("APP_ENV", "production")
+        monkeypatch.setenv("CORS_ALLOWED_ORIGINS", frontend)
+        get_settings.cache_clear()
+        allowed = await cors_headers(frontend)
+        assert allowed["access-control-allow-origin"] == frontend
+        assert "access-control-allow-credentials" not in allowed
+        assert "access-control-allow-origin" not in await cors_headers(stranger)
+
+        monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "")          # nothing configured → nobody
+        get_settings.cache_clear()
+        assert "access-control-allow-origin" not in await cors_headers(frontend)
+
+        monkeypatch.setenv("APP_ENV", "development")           # local dev: any origin...
+        get_settings.cache_clear()
+        dev = await cors_headers(stranger)
+        assert dev["access-control-allow-origin"] == "*"
+        assert "access-control-allow-credentials" not in dev    # ...but still no credentials
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
