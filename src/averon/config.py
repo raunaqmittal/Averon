@@ -43,16 +43,16 @@ class Settings(BaseSettings):
     # NEVER hardcode model names in application code — update these env vars
     # when Groq/Gemini change their free-tier roster.
     # -------------------------------------------------------------------------
-    llm_tier_fast: str = "groq/llama-3.1-8b-instant"
+    llm_tier_fast: str = "groq/openai/gpt-oss-20b"
     """Fastest + cheapest model. Used for: intent classification, extraction."""
 
-    llm_tier_reasoning: str = "groq/llama-3.3-70b-versatile"
+    llm_tier_reasoning: str = "groq/openai/gpt-oss-120b"
     """Strongest model. Used for: DAG planning, final synthesis."""
 
     llm_tier_verifier: str = "gemini/gemini-3.5-flash-lite"
     """Cross-family verifier (Gemini checks Groq output — no same-model bias)."""
 
-    llm_tier_guard: str = "groq/llama-prompt-guard-2-86m"
+    llm_tier_guard: str = "groq/meta-llama/llama-prompt-guard-2-86m"
     """Lightweight prompt injection guard."""
 
     embedding_model: str = "gemini-embedding-001"

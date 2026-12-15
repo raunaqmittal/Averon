@@ -43,7 +43,7 @@ Never trade essential security, validation, reliability or test coverage for few
 | Agent Orchestration | LangGraph 1.x | Working end to end (`state.py`, `nodes.py`, `graph.py`, `runner.py`); Postgres checkpointer attached via `app.state.graph` |
 | Tracing & Observability | LangSmith | Wired in `src/averon/llm/gateway.py` via conditional `@traceable` (`LANGSMITH_TRACING=true`) |
 | LLM Routing | LiteLLM SDK | Implemented in `LLMGateway` (Groq primary/fallback, Gemini verifier, retry/backoff) |
-| Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | `001_initial_schema.sql` applied to Neon + seeded. **`002_persistence.sql`, `003_auth.sql` and `004_hnsw_index.sql` are NOT yet applied to Neon** (local test DB only) |
+| Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | Migrations 001–004 applied to Neon (PostgreSQL 18, pgvector 0.8); vendors, budgets, demo users and 33 policy chunks loaded (2026-12-16) |
 | RAG | `pgvector` HNSW + `tsvector` GIN, SQL RRF, CRAG grading | Implemented in `src/averon/retrieval/` (`parser`, `chunker`, `embedder`, `store`, `crag`) |
 | Auth | Bearer API key per user | `current_user` / `reviewer` dependencies in `api/middleware.py` on every business route; keys SHA-256 hashed in `users`; roles REQUESTER / MANAGER / FINANCE / ADMIN; reviewer authority checked in `ApprovalService.decide()` |
 | Evaluation | ProcureBench-35 + ablations | `evals/run_eval.py` and `evals/ablations.py` run OFFLINE (scripted LLM, word-hash embeddings, network guard) and write `evals/reports/`. Offline score 32/35; no real-LLM or real-embedding measurement yet (Step 16) |
@@ -53,11 +53,11 @@ Never trade essential security, validation, reliability or test coverage for few
 ## LLM Models (never hardcode — use `settings.llm_tier_*`)
 | Setting | Default | Used For |
 |---|---|---|
-| `llm_tier_fast` | `groq/llama-3.1-8b-instant` | Intent extraction, CRAG chunk grading |
-| `llm_tier_reasoning` | `groq/llama-3.3-70b-versatile` | DAG planning, final synthesis |
+| `llm_tier_fast` | `groq/openai/gpt-oss-20b` | Intent extraction, CRAG chunk grading |
+| `llm_tier_reasoning` | `groq/openai/gpt-oss-120b` | DAG planning, final synthesis |
 | `llm_tier_verifier` | `gemini/gemini-3.5-flash-lite` | Cross-family hallucination check |
 | `embedding_model` | `gemini-embedding-001` | Policy and query embeddings at 768 dimensions, normalised in code. Changing it requires clearing and re-ingesting every policy document (`Docs/deployment.md`) |
-| `llm_tier_guard` | `groq/llama-prompt-guard-2-86m` | Prompt-injection screening of every request before extraction (`screen_for_injection` in `planner/extractor.py`); only a clean verdict allows auto-approval |
+| `llm_tier_guard` | `groq/meta-llama/llama-prompt-guard-2-86m` | Prompt-injection screening of every request before extraction (`screen_for_injection` in `planner/extractor.py`); only a clean verdict allows auto-approval |
 
 ## Project Structure
 ```
@@ -126,7 +126,7 @@ Employee submits a natural-language purchase request. The agent:
 
 **Hardening roadmap Steps 0–15 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
 
-**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **462 backend tests pass** (151 unit, 28 integration, 172 workflow, 111 security) and 22 frontend tests; `ruff` clean; `mypy` 0 errors.
+**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **465 backend tests pass** (154 unit, 28 integration, 172 workflow, 111 security) and 22 frontend tests; `ruff` clean; `mypy` 0 errors.
 
 | Roadmap step | What it delivered | Status |
 |---|---|---|
@@ -150,9 +150,9 @@ Employee submits a natural-language purchase request. The agent:
 
 **Still true — do not assume otherwise:**
 - ProcureBench and the ablations have only run offline: extraction, grading, grounding verdicts and ERS inputs are scripted, so they say nothing about real LLM or embedding quality.
-- Retrieval quality with real embeddings and a real grader is unmeasured, and the guard model's real reply format is unverified (both read conservatively; Steps 11 / 16).
-- No real LLM call has been made by the new code paths; nothing is deployed; migrations 002–004 are not on Neon and no users are seeded there.
-- The policy chunks on Neon were embedded with the retired `text-embedding-004`. They must be cleared and re-ingested with `gemini-embedding-001` before retrieval is used there — old and new vectors must never be mixed (`Docs/deployment.md`).
+- Retrieval quality with real embeddings and a real grader has only been seen on three scenarios, not measured on the benchmark. The guard model's reply was understood in the live run (a clean request reached Tier 0).
+- Neon is migrated (001–004), seeded and ingested, and the three demo scenarios passed against it with real Groq and Gemini calls from a local API (2026-12-16). Nothing is deployed yet (Render, Cloudflare).
+- On any later embedding-model change the corpus must be cleared and re-ingested — old and new vectors must never be mixed (`Docs/deployment.md`).
 - The frontend has only been built and unit-tested (API client). It has never been clicked through against a running backend. Tooling: Vite 7.3 and Vitest 4.1, `npm audit` clean.
 - Tests must never reach any external service. `tests/conftest.py` installs the network guard from `evals/network_guard.py` (localhost only) that fails a test on any outside connection attempt, even a swallowed one; the offline eval scripts install the same guard. Fake the gateway (`FakeGateway`) instead. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows and on Linux (GitHub Actions run #16).
 
@@ -174,7 +174,7 @@ npm test          # Vitest (API client)
 
 # Tests need a local pgvector Postgres on port 5433 (integration + workflow suites):
 #   PowerShell: $env:AVERON_DB_PORT = "5433"; docker compose up db -d
-uv run pytest tests/ -v          # all 462 tests
+uv run pytest tests/ -v          # all 465 tests
 
 # Unit tests only (no database needed)
 uv run pytest tests/unit/ -v

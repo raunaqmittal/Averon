@@ -183,19 +183,8 @@ app = create_app()
 
 
 if __name__ == "__main__":
-    import sys
-
     import uvicorn
 
-    # Windows: psycopg3 async pool requires SelectorEventLoop (not ProactorEventLoop).
-    # This only applies to local dev on Windows; Linux/Render use the default loop.
-    if sys.platform == "win32":
-        import asyncio
-        import selectors
-
-        asyncio.set_event_loop_policy(
-            asyncio.SelectorEventLoop(selectors.SelectSelector())  # type: ignore[arg-type]
-        )
-
+    # reload=True runs the app in a subprocess, where uvicorn uses the selector event
+    # loop that psycopg's async driver needs on Windows.
     uvicorn.run("averon.api.main:app", host="0.0.0.0", port=8000, reload=True)
-

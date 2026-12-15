@@ -11,7 +11,7 @@ The Phase 0–10 sections further down record how the scaffold was built. An aud
 ### Verified now (2026-12-15)
 
 ```
-uv run pytest tests/ -q                           ✅  462 passed  (151 unit · 28 integration · 172 workflow · 111 security)
+uv run pytest tests/ -q                           ✅  465 passed  (154 unit · 28 integration · 172 workflow · 111 security)
 uv run ruff check src/ tests/ evals/ scripts/     ✅  All checks passed
 uv run mypy src/averon/ --ignore-missing-imports  ✅  Success: no issues found in 59 source files
 ```
@@ -42,6 +42,37 @@ A network guard (`evals/network_guard.py`, installed by `tests/conftest.py` and 
 | 13 | Read endpoints: `GET /workflows` (paged, status filter; requesters see only their own), `GET /workflows/stats` (reviewers), `GET /workflows/{id}/trace` (tool steps + audit timeline; only allow-listed fields of the expected type, no free text; budget figures for reviewers only), real `GET /approvals/pending` (same authority rules as deciding), `GET /documents` (metadata only) | A late budget failure shows "Insufficient budget in IT-HARDWARE for $504.00"; a planted raw exception, an unlisted field, an unknown tool and an unknown event all come back empty or generic; a requester sees only `cost_center` and `available_usd` of a budget check; a manager's inbox omits finance-level and own requests |
 | 14 | Frontend rebuild: API-key sign-in (`sessionStorage`), role-based navigation, submit with one Idempotency-Key per form, request list and detail with trace, reviewer inbox and decision page, statistics, policies; polling only while `RUNNING`; safe error messages. Reviewer inbox also returns item, quantity, unit price and currency. Vite 7.3.8, Vitest 4.1.12; CI frontend job on Node 24 with `npm ci`, `npm test`, `npm run build` | 22 Vitest tests of the API client pass; production build passes; `npm audit` 0 vulnerabilities; a requester gets 403 on the inbox. Not yet run against a live backend |
 | 15 | Container listens on `$PORT`; `uv` pinned to 0.11.6; application pool no longer uses server-side prepared statements (PgBouncer); CORS never allows credentials; embedding model moved to `settings.embedding_model`; defaults updated to `gemini/gemini-3.5-flash-lite` and `gemini-embedding-001` (768 dimensions requested, each vector L2-normalised and size-checked); `.env.example` and `render.yaml` cleaned; `frontend/.nvmrc` pins Node 24 for Cloudflare Pages; build-only Docker job in CI; `scripts/load_test.py` | Image builds (1.04 GB). Read-only load test of the production image, 1 worker, 512 MiB limit, internal network with no route to any provider: idle 251 MiB, peak 256 MiB, 0 OOM events, 0 non-200 responses in 35,149 requests (no CPU limit: p95 9 ms at 5 clients, 98 ms at 50) and 2,317 requests (0.1 CPU: p95 197 ms at 5 clients, 2.2 s at 50). Memory during real LLM calls not measured |
+
+### Step 16 Phase 1a — Neon read-only preflight (2026-12-16)
+
+Run from a one-off script in a read-only transaction; nothing on Neon was changed.
+
+- Target: database `neondb`, PostgreSQL 18.7, pgvector 0.8.7 (migration 004 needs 0.7+).
+- Data: 6 vendors and 6 budgets from the old seed; every other table is empty (no users, no workflows, no documents or chunks).
+- Schema: no drift. The only differences from a clean build of migrations 001–004 are the 8 objects that 002–004 add. No duplicates that would break the new unique indexes.
+- Seed will add 5 vendors (the file has 11); none on Neon is stale.
+- Not ready yet: the three `DEMO_*_API_KEY` values are not set locally, so seeding would create no users. `LANGSMITH_TRACING` is `true` in the local environment, so live runs would send traces to LangSmith.
+
+### Step 16 Phase 1b–2 — Neon set up and first live validation (2026-12-16)
+
+**Neon:** migrations 002–004 applied (run twice, repeatable); schema now identical to a clean build of 001–004. Seeded twice: 11 vendors, 6 budgets, 3 demo users. Policies ingested with `gemini-embedding-001`: 6 documents, 33 chunks, every vector 768 values with length 1.
+
+**Live run** (local API against Neon, real Groq and Gemini calls, LangSmith tracing on):
+
+| Scenario | Result |
+|---|---|
+| 1. Four mice from CDW Corp | Tier 0, auto-approved, `PO-2026-0891`, $380.00, ERS 1.00, verifier supported 5 of 5 claims, 16 s |
+| 2. Twenty EuroMetric seats at €450, PII | Tier 2 pause; finance edited the quantity to 15; `PO-2026-0892`, $7,258.90 at the live FX rate, ERS 0.91, verifier refused 1 of 5 claims |
+| 3. ShadowAI Labs retainer | Tier 2 pause (unregistered vendor, $50 budget); finance rejected; no PO |
+
+**Fixed on the way** (each found by a real call):
+- Groq no longer serves the Llama models. Defaults are now `groq/openai/gpt-oss-20b` (fast), `groq/openai/gpt-oss-120b` (reasoning) and `groq/meta-llama/llama-prompt-guard-2-86m` (guard). The verifier is still Gemini, so verification stays cross-family.
+- The Gemini verifier refuses `temperature`; the gateway now drops parameters a model does not support.
+- The model wrote the vendor as "CDW Corp." (sentence full stop), which matched no vendor. The extractor strips trailing punctuation from the vendor name.
+- The intake prompt now says a single-amount purchase is quantity 1 and a brand-named item names its vendor; before, scenarios 2 and 3 ended as clarifications.
+- `python -m averon.api.main` crashed on Windows before starting (an event loop was passed as a policy); `scripts/ingest.py` used the wrong event loop on Windows. Both fixed.
+
+**Known after the live run:** Neon now holds 11 validation workflows and two purchase orders, so the next PO is `PO-2026-0893` and two budgets carry reservations. For an unregistered vendor the reviewer sees a spurious flag ("Rationale says vendor status is NOT FOUND, registry says UNKNOWN"); it only blocks auto-approval, which an unregistered vendor never gets. One guard, one extraction, one plan, one grading, one synthesis and one verifier call per run: about 6,000–7,000 tokens.
 
 ### Step 11 results (offline — 2026-12-15)
 
@@ -110,8 +141,8 @@ Run with `uv run python evals/run_eval.py` and `uv run python evals/ablations.py
 | 🟠 | **Approval expiry is not enforced.** `expires_at` (48 hours) is stored and shown in the reviewer inbox, but a request can still be approved after it, the inbox does not hide it, and nothing sets `EXPIRED`. Procurement Policy v2.1 §2 says such a request is auto-rejected. The PO step still re-checks budget and vendor status, so the gap is a late approval, not an unchecked purchase. | not scheduled |
 | 🟡 | Token count excludes the grounding verifier call. Each workflow now makes up to six LLM calls (guard, extraction, plan, grading, synthesis, verification). | 16 |
 | 🟡 | `recover_runs()` assumes a single app instance (correct for Render's one worker). | not scheduled |
-| 🔴 | **The policy corpus on Neon must be cleared and re-ingested before retrieval is used there.** It was embedded with `text-embedding-004`, which Google has shut down; the code now uses `gemini-embedding-001` at 768 dimensions. Old and new vectors must never be mixed. Procedure: `Docs/deployment.md`. | 16 |
-| 🟠 | The new model defaults (`gemini/gemini-3.5-flash-lite` for the verifier, `gemini-embedding-001` for embeddings) were checked against Google's documentation only; no call has been made. `gemini-embedding-001` has an official earliest shutdown date of 14 May 2028 on Google's deprecation page, with `gemini-embedding-2` named as its successor; moving to it later means another full clear and re-ingestion of the policy corpus. The Groq model names were not re-checked. | 16 |
+| 🟠 | **Neon holds no policy documents yet** (preflight 2026-12-16: 0 documents, 0 chunks), so there are no old `text-embedding-004` vectors to clear — a plain `ingest.py` run with `gemini-embedding-001` is enough. The clear-then-ingest procedure in `Docs/deployment.md` applies to any later model change. | 16 |
+| 🟠 | The new model defaults (`gemini/gemini-3.5-flash-lite` for the verifier, `gemini-embedding-001` for embeddings) were checked against Google's documentation only; no call has been made. `gemini-embedding-001` has an official earliest shutdown date of 14 May 2028 on Google's deprecation page, with `gemini-embedding-2` named as its successor; moving to it later means another full clear and re-ingestion of the policy corpus. All model names were exercised by real calls on 2026-12-16. | — |
 | 🟠 | Cold start: with a 0.1 CPU limit the production container took about 110 s to answer `/health` locally (9 s with no CPU limit). The frontend warm-up banner gives up after 60 s. Render's shared CPU may behave differently. | 16 |
 | 🟡 | `data/policies/` is not in the Docker image, so `seed_db.py` and `ingest.py` must be run from a developer machine against Neon. | — |
 | 🟡 | The raw request text is stored in `audit_logs` — acceptable for synthetic data only. | — |
@@ -449,12 +480,12 @@ These numbers are kept for the record. The current snapshot and the open issue l
 
 | Suite | Files | Tests | Needs |
 |---|---|---|---|
-| `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification`, `test_verification_step8` | 151 | nothing |
+| `tests/unit/` | `test_binding`, `test_config`, `test_ers`, `test_gateway`, `test_health`, `test_math_engine`, `test_orchestration`, `test_planner`, `test_tools`, `test_verification`, `test_verification_step8` | 154 | nothing |
 | `tests/integration/` | `test_db_setup`, `test_startup`, `test_purchase_orders` | 28 | local Postgres |
 | `tests/workflow/` | `test_graph_execution`, `test_approval_flow`, `test_persistence`, `test_budget_and_edits`, `test_verification_flow`, `test_retrieval`, `test_limits_and_guard`, `test_evals` | 172 | local Postgres |
 | `tests/security/` | `test_auth`, `test_network_guard`, `test_read_endpoints` | 111 | local Postgres |
 | `tests/fault_injection/` | — | 0 | (planned) |
-| **Total** | | **462** | |
+| **Total** | | **465** | |
 
 Existing tests changed during hardening (none were loosened):
 - `test_planner.py` — all tests now build a real `LLMGateway` and fake only the network call.

@@ -197,6 +197,7 @@ class LLMGateway:
             "messages": messages,
             "temperature": 0,
             "timeout": _TIMEOUT_S,
+            "drop_params": True,   # some models (e.g. the Gemini verifier) refuse `temperature`
         }
         if response_model is not None:
             kwargs["response_format"] = {"type": "json_object"}

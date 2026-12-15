@@ -166,4 +166,5 @@ if __name__ == "__main__":
         print("No files found to ingest.")
         sys.exit(1)
 
-    asyncio.run(main(files))
+    # psycopg's async driver needs the selector loop on Windows
+    asyncio.run(main(files), loop_factory=asyncio.SelectorEventLoop)

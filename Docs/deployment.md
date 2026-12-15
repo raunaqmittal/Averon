@@ -60,7 +60,7 @@ uv run python scripts/ingest.py      # policy documents → embeddings (needs GE
 
 The embedding model changed from `text-embedding-004` (shut down by Google) to `gemini-embedding-001` at 768 dimensions. Vectors from two models live in different spaces: a query embedded with the new model cannot be compared with chunks embedded by the old one. **Old and new vectors must never be mixed.**
 
-The chunks on Neon were embedded with the old model. Re-running `ingest.py` overwrites existing chunks one at a time, so a run that stops half way would leave old and new vectors side by side. So clear first, then ingest:
+Neon held no documents or chunks when checked on 2026-12-16, so the first ingestion there needs no clearing. For any later model change: re-running `ingest.py` overwrites existing chunks one at a time, so a run that stops half way would leave old and new vectors side by side. So clear first, then ingest:
 
 ```sql
 -- 1. On Neon, once, before the new model is used (removes every chunk and document row)

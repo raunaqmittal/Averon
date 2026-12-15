@@ -52,6 +52,11 @@ class IntentExtractor:
         )
         assert isinstance(result, ExtractedRequest)
 
+        # A model often copies the sentence's full stop ("CDW Corp."), which then matches
+        # no vendor in the registry. Trailing punctuation is not part of a name.
+        if result.vendor_name:
+            result.vendor_name = result.vendor_name.strip(" .,;") or None
+
         # Enforce mandatory-field check regardless of what LLM returned
         for field in self._MANDATORY:
             if getattr(result, field, None) is None and field not in result.missing_fields:

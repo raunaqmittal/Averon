@@ -119,6 +119,24 @@ class TestIntentExtractor:
         assert result.missing_fields == []
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("from_llm", "cleaned"), [
+        ("CDW Corp.", "CDW Corp"), (" Adobe Inc., ", "Adobe Inc"), ("CDW Corp", "CDW Corp"),
+    ])
+    async def test_extract_drops_trailing_punctuation_from_the_vendor_name(self, from_llm, cleaned):
+        """Seen in the first live run: "CDW Corp." matched no vendor, so a preferred
+        vendor was treated as unregistered."""
+        extracted = ExtractedRequest(
+            intent=IntentType.PURCHASE_REQUEST, complexity=ComplexityLevel.LOW,
+            vendor_name=from_llm, quantity=4.0, unit_price=95.0, cost_center="IT-HARDWARE",
+        )
+        extractor = IntentExtractor(_make_gateway(extracted), _make_settings())
+
+        request = WorkflowRequest(request_text="Buy 4 mice from CDW Corp.")
+        result, _ = await extractor.extract(request)
+
+        assert result.vendor_name == cleaned and "vendor_name" not in result.missing_fields
+
+    @pytest.mark.asyncio
     async def test_extract_missing_fields_auto_populated(self):
         """When LLM omits mandatory fields, extractor adds them to missing_fields."""
         # LLM only returns intent + complexity, no procurement fields
