@@ -74,6 +74,16 @@ Run from a one-off script in a read-only transaction; nothing on Neon was change
 
 **Known after the live run:** Neon now holds 11 validation workflows and two purchase orders, so the next PO is `PO-2026-0893` and two budgets carry reservations. For an unregistered vendor the reviewer sees a spurious flag ("Rationale says vendor status is NOT FOUND, registry says UNKNOWN"); it only blocks auto-approval, which an unregistered vendor never gets. One guard, one extraction, one plan, one grading, one synthesis and one verifier call per run: about 6,000–7,000 tokens.
 
+### Step 16 Phase 3 — deployed and verified (2026-12-16)
+
+- Backend: Render Free, `https://averon-api-dxgg.onrender.com`. Frontend: Cloudflare Pages, `https://averon-7vl.pages.dev`. GitHub Actions green.
+- Checked on the deployed backend: `/health` and `/ready` 200 (database connected), `/docs` hidden, 401 without or with a wrong key, 403 for a requester on the inbox and stats, 6 policy documents.
+- CORS: the backend refused the real Pages origin until `render.yaml` was updated; now it allows exactly that origin and sends no credentials header. LangSmith tracing is on (synthetic data only).
+- The three demo scenarios passed end to end on the deployed backend with real models: `PO-2026-0893` (Tier 0, ERS 1.00, 27 s), `PO-2026-0894` after a finance edit to 15 seats (ERS 0.95), and a rejected ShadowAI Labs request with no PO.
+- The per-user rate limit (5 per hour) worked as designed and delayed the deployed run by about 25 minutes.
+- Not done: the frontend has not been clicked through in a browser; ProcureBench has not been run against real models.
+- Validation data is still on Neon (14 workflows, 4 purchase orders). `SAAS-EU` has about $482 left, so scenario 2 cannot complete again until the budgets are re-seeded.
+
 ### Step 11 results (offline — 2026-12-15)
 
 Run with `uv run python evals/run_eval.py` and `uv run python evals/ablations.py`. Both use the local test Postgres, a scripted LLM, word-hash embeddings, the seeded FX table and the network guard (0 blocked attempts). Reports are written to `evals/reports/` and are identical from run to run.
