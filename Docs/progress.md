@@ -98,7 +98,7 @@ Run with `uv run python evals/run_eval.py` and `uv run python evals/ablations.py
 | 🟠 | **Multi-currency purchases over $2,000 are not sent to Tier 2.** Procurement Policy v2.1 §2 requires it; the risk engine takes no currency input, so a foreign-currency purchase between $2,000 and $5,000 from a registered vendor needs only a manager. PB-29's Tier 1 expectation conflicts with this rule. | not scheduled |
 | 🟠 | ProcureBench and the ablations have run offline only; the `--api-url` mode of `run_eval.py` is written but not exercised. ERS cannot be checked for workflows paused for approval (no API field). | 13 / 16 |
 | 🟡 | `evals/reports/*.json` is git-ignored, so the generated reports are local files. `enterprise_vendors.max_auto_usd` is stored but not used by the risk engine. | not scheduled |
-| 🟠 | CI has no Postgres service, runs only `-m unit`, and does not lint `evals/` or `scripts/`. | 12 |
+| 🟠 | CI (`.github/workflows/ci.yml`) now has a `pgvector` Postgres service on `localhost:5433`, runs all suites with `-m "not live"`, lints `evals/` and `scripts/`, runs the offline ProcureBench gate and uploads its report. Verified only in a local Linux Python 3.13 container (419 passed, 3 Windows-only skips, benchmark 32/35, 0 blocked network attempts); it has not run on GitHub Actions yet because nothing is pushed. | 12 |
 | 🟠 | `GET /approvals/pending` returns an empty list; `documents.py` has no routes; `tools/notifier.py` is a stub. | 13 |
 | 🟠 | Frontend sends no auth header and does not handle `AWAITING_CLARIFICATION` (the status page would poll forever). | 14 |
 | 🟡 | Budget reservations are never released or converted to spend (no PO cancel/fulfil flow); pending approvals never expire although `expires_at` is stored. | not scheduled |

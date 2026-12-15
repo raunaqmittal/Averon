@@ -141,7 +141,7 @@ Employee submits a natural-language purchase request. The agent:
 | 9 | Retrieval: any-word full-text leg, one batched CRAG call, pure-Python policy-conflict rule, citations in the packet, HNSW index (migration 004) | ✅ Done |
 | 10 | Vendor registry seeded from `preferred_vendors.csv`; budget guide ingested; per-user rate limit (429); prompt-injection screening | ✅ Done |
 | 11 | ProcureBench runner + retrieval/verification ablations runnable offline; Tier 0 restricted to `PREFERRED` vendors (policy v2.1); network guard shared with the evals | ✅ Done |
-| 12 | CI with Postgres | ⏳ Next |
+| 12 | CI runs every suite against a Postgres service, lints `evals/` + `scripts/`, runs the offline ProcureBench gate and uploads its report. Verified in a local Linux container (419 passed, 3 Windows-only skips); not yet run on GitHub (nothing pushed) | ✅ Done locally |
 | 13–14 | Read endpoints for the UI; frontend rebuild | ⏳ Pending |
 | 15–17 | Docker/deploy fixes, deployment, final docs | ⏳ Pending |
 

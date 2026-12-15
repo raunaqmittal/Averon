@@ -5,11 +5,31 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   lint-and-test:
-    name: Lint + Unit Tests
+    name: Lint + Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # Local Postgres 16 + pgvector for the integration, workflow and security suites.
+    # Published on localhost:5433 — the tests' default URL, and the only kind of
+    # database their local-only safety check accepts.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: averon_dev
+          POSTGRES_USER: averon
+          POSTGRES_PASSWORD: averon
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U averon -d averon_dev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - name: Checkout
@@ -29,20 +49,36 @@ jobs:
         run: uv sync --frozen
 
       - name: Lint with ruff
-        run: uv run ruff check src/ tests/
+        run: uv run ruff check src/ tests/ evals/ scripts/
 
       - name: Type check with mypy
         run: uv run mypy src/averon/ --ignore-missing-imports
 
-      - name: Run unit tests
-        run: uv run pytest tests/unit/ -v -m unit --tb=short
+      # Every suite (unit, integration, workflow, security). The LLM, embeddings and FX
+      # call are faked and the network guard blocks everything but localhost.
+      # "not live" keeps any future real-LLM test out of CI.
+      - name: Run all tests
+        run: uv run pytest tests/ -m "not live" --tb=short
         env:
           APP_ENV: test
-          NEON_DATABASE_URL: postgresql://test:test@localhost/averon_test
-          NEON_POOL_URL: postgresql://test:test@localhost/averon_test
-          API_KEY: ""
           GROQ_API_KEY: test-key
           GEMINI_API_KEY: test-key
+
+      # Offline benchmark gate: fails on an undocumented case failure or any blocked
+      # network attempt. No LLM, embedding or FX calls.
+      - name: Run ProcureBench (offline)
+        run: uv run python evals/run_eval.py
+        env:
+          APP_ENV: test
+
+      # The report is git-ignored, so keep it with the run — also when the gate fails.
+      - name: Upload ProcureBench report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: procurebench-offline-report
+          path: evals/reports/procurebench_offline.json
+          if-no-files-found: warn
 
   build-frontend:
     name: Build Frontend
