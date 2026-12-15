@@ -52,7 +52,7 @@ services:
 
       # Optional: LangSmith tracing (set sync: false in dashboard)
       - key: LANGSMITH_TRACING
-        value: "false"
+        value: "true"    # synthetic demo data only
       - key: LANGSMITH_PROJECT
         value: averon
       - key: LANGSMITH_ENDPOINT
@@ -84,7 +84,7 @@ services:
 
       # CORS — Cloudflare Pages domain (update after deploy)
       - key: CORS_ALLOWED_ORIGINS
-        value: https://averon.pages.dev
+        value: https://averon-7vl.pages.dev
 
       # Hours before a pending approval is due (shown to reviewers; not yet enforced)
       - key: APPROVAL_SLA_HOURS
