@@ -34,6 +34,7 @@ from litellm import (
 from pydantic import BaseModel, ValidationError
 
 from averon.config import get_settings
+from averon.db import demo
 
 # ---------------------------------------------------------------------------
 # Optional LangSmith tracing
@@ -202,9 +203,26 @@ class LLMGateway:
         if response_model is not None:
             kwargs["response_format"] = {"type": "json_object"}
 
+        reserve = 0
+        if demo.current_demo_run.get():
+            # Bound completion size and charge a conservative UTF-8 input estimate.
+            # Retry/fallback decisions stay in this gateway, never inside the SDK.
+            output = get_settings().demo_max_output_tokens
+            kwargs.update(max_tokens=output, num_retries=0)
+            reserve = len(json.dumps(messages, ensure_ascii=False).encode()) + 128 + output
+
         for attempt in range(max_retries):
+            charge = await demo.reserve_attempt(reserve) if reserve else None
             try:
                 response = await acompletion(**kwargs)
+                if charge:
+                    usage = getattr(response, "usage", None)
+                    prompt = getattr(usage, "prompt_tokens", 0) or 0
+                    completion = getattr(usage, "completion_tokens", 0) or 0
+                    if prompt and completion:
+                        await demo.settle_attempt(
+                            charge, max(getattr(usage, "total_tokens", 0) or 0, prompt + completion)
+                        )
                 return self._parse_response(response, response_model, model)
 
             except _TRANSIENT_ERRORS as exc:

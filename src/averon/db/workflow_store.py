@@ -17,17 +17,36 @@ only allow-listed fields (_pick).
 
 import re
 
+from psycopg import AsyncCursor
 from psycopg.types.json import Jsonb
 
 from averon.approval.approval_service import ApprovalService
+from averon.config import get_settings
+from averon.db import demo
 from averon.db.audit import write_audit
 from averon.db.pool import get_connection
 
 _approvals = ApprovalService()
 
 
+async def workflow_owner(cur: AsyncCursor, workflow_id: str) -> tuple[str | None, str | None]:
+    """Resolve the scope from the persisted run, including after a checkpoint resume."""
+    await cur.execute(
+        """SELECT w.user_id::text, w.demo_session_id::text, u.demo_session_id::text
+           FROM workflow_runs w LEFT JOIN users u ON u.id=w.user_id
+           WHERE w.id=%s FOR SHARE OF w""", (workflow_id,),
+    )
+    row = await cur.fetchone()
+    if not row:
+        raise LookupError("Missing workflow")
+    if row[1] != row[2]:
+        raise ValueError("Inconsistent workflow ownership")
+    return row[0], row[1]
+
+
 async def create_run(
-    workflow_id: str, raw_request: str, idempotency_key: str, user_id: str | None = None
+    workflow_id: str, raw_request: str, idempotency_key: str, user_id: str | None = None,
+    demo_session_id: str | None = None, generation: int = 0,
 ) -> str:
     """
     Insert the workflow_runs row (status RUNNING).
@@ -35,24 +54,62 @@ async def create_run(
     than `workflow_id` means this was a duplicate submit and nothing was inserted.
     """
     async with get_connection() as conn, conn.transaction(), conn.cursor() as cur:
+        if user_id:
+            if demo_session_id:
+                await demo.lock_admission(cur)
+                await demo.check_actor(cur, demo_session_id, user_id, generation)
+            # Serialize retries and staff rate checks even across API processes.
+            await cur.execute(
+                """SELECT role FROM users WHERE id=%s AND is_active
+                   AND demo_session_id IS NOT DISTINCT FROM %s::uuid FOR UPDATE""",
+                (user_id, demo_session_id),
+            )
+            actor = await cur.fetchone()
+            if not actor or (demo_session_id and actor[0] != "REQUESTER"):
+                raise demo.SessionEnded
+            await cur.execute(
+                """SELECT id FROM workflow_runs WHERE idempotency_key=%s AND user_id=%s
+                   AND demo_session_id IS NOT DISTINCT FROM %s::uuid""",
+                (idempotency_key, user_id, demo_session_id),
+            )
+            previous = await cur.fetchone()
+            if previous:
+                return str(previous[0])
+            if demo_session_id:
+                await demo.admit(cur, demo_session_id)
+            else:
+                settings = get_settings()
+                hour, day = await count_recent_runs(cur, user_id)
+                if hour >= settings.max_workflows_per_hour or day >= settings.max_workflows_per_day:
+                    raise demo.UsageLimit(
+                        f"Rate limit reached ({settings.max_workflows_per_hour} requests per hour, "
+                        f"{settings.max_workflows_per_day} per day). Try again later."
+                    )
         await cur.execute(
             """
-            INSERT INTO workflow_runs (id, thread_id, idempotency_key, raw_request, user_id)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO workflow_runs
+                (id, thread_id, idempotency_key, raw_request, user_id, demo_session_id)
+            VALUES (%s, %s, %s, %s, %s, %s)
             ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING id
             """,
-            (workflow_id, workflow_id, idempotency_key, raw_request, user_id),
+            (workflow_id, workflow_id, idempotency_key, raw_request, user_id, demo_session_id),
         )
         if await cur.fetchone() is None:
             await cur.execute(
-                "SELECT id FROM workflow_runs WHERE idempotency_key = %s", (idempotency_key,)
+                """SELECT id FROM workflow_runs WHERE idempotency_key=%s
+                   AND user_id IS NOT DISTINCT FROM %s::uuid
+                   AND demo_session_id IS NOT DISTINCT FROM %s::uuid""",
+                (idempotency_key, user_id, demo_session_id),
             )
             existing = await cur.fetchone()
-            return str(existing[0])  # type: ignore[index]
+            if not existing:
+                raise ValueError("Idempotency key belongs to another owner")
+            return str(existing[0])
 
         await write_audit(
-            cur, workflow_id, "USER", "WORKFLOW_SUBMITTED", {"request": raw_request},
+            cur, workflow_id, "USER", "WORKFLOW_SUBMITTED",
+            {} if demo_session_id else {"request": raw_request},
             actor_id=user_id,
         )
         return workflow_id
@@ -155,13 +212,15 @@ async def mark_failed(workflow_id: str, error: str) -> None:
     async with get_connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(
             "UPDATE workflow_runs SET status = 'FAILED', error = %s, updated_at = NOW() "
-            "WHERE id = %s",
+            "WHERE id = %s RETURNING demo_session_id",
             (error[:1000], workflow_id),
         )
-        await write_audit(cur, workflow_id, "SYSTEM", "WORKFLOW_FAILED", {"error": error[:1000]})
+        row = await cur.fetchone()
+        await write_audit(cur, workflow_id, "SYSTEM", "WORKFLOW_FAILED",
+                          {} if row and row[0] else {"error": error[:1000]})
 
 
-async def get_run(workflow_id: str) -> dict | None:
+async def get_run(workflow_id: str, demo_session_id: str | None = None) -> dict | None:
     """Status summary for the API, or None if the workflow does not exist."""
     async with get_connection() as conn, conn.cursor() as cur:
         await cur.execute(
@@ -169,9 +228,9 @@ async def get_run(workflow_id: str) -> dict | None:
             SELECT w.status, w.risk_tier, w.final_packet_json, a.risk_reasons, w.user_id
             FROM workflow_runs w
             LEFT JOIN approval_requests a ON a.workflow_id = w.id
-            WHERE w.id = %s
+            WHERE w.id = %s AND w.demo_session_id IS NOT DISTINCT FROM %s::uuid
             """,
-            (workflow_id,),
+            (workflow_id, demo_session_id),
         )
         row = await cur.fetchone()
     if row is None:
@@ -189,19 +248,18 @@ async def running_ids() -> list[str]:
         return [str(r[0]) for r in await cur.fetchall()]
 
 
-async def count_recent_runs(user_id: str) -> tuple[int, int]:
+async def count_recent_runs(cur: AsyncCursor, user_id: str) -> tuple[int, int]:
     """How many workflows this user submitted in the last hour and the last 24 hours."""
-    async with get_connection() as conn, conn.cursor() as cur:
-        await cur.execute(
-            """
-            SELECT COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '1 hour'),
-                   COUNT(*)
-            FROM workflow_runs
-            WHERE user_id = %s AND created_at > NOW() - INTERVAL '24 hours'
-            """,
-            (user_id,),
-        )
-        row = await cur.fetchone()
+    await cur.execute(
+        """
+        SELECT COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '1 hour'),
+               COUNT(*)
+        FROM workflow_runs
+        WHERE user_id = %s AND created_at > NOW() - INTERVAL '24 hours'
+        """,
+        (user_id,),
+    )
+    row = await cur.fetchone()
     return row[0], row[1]  # type: ignore[index]
 
 
@@ -301,17 +359,19 @@ def _pick(stored, allowed: dict) -> dict:  # noqa: ANN001
     return shown
 
 
-async def list_runs(user_id: str | None, status: str | None, limit: int, offset: int) -> dict:
+async def list_runs(user_id: str | None, status: str | None, limit: int, offset: int,
+                    demo_session_id: str | None = None) -> dict:
     """
     One page of workflows, newest first. user_id=None means every user's (reviewers).
     The total comes from the PO / approval request, so it is None until one exists.
     """
-    filters = (user_id, user_id, status, status)
+    filters = (demo_session_id, user_id, user_id, status, status)
     async with get_connection() as conn, conn.cursor() as cur:
         await cur.execute(
             """
             SELECT COUNT(*) FROM workflow_runs w
-            WHERE (%s::uuid IS NULL OR w.user_id = %s::uuid)
+            WHERE w.demo_session_id IS NOT DISTINCT FROM %s::uuid
+              AND (%s::uuid IS NULL OR w.user_id = %s::uuid)
               AND (%s::text IS NULL OR w.status = %s)
             """,
             filters,
@@ -324,7 +384,8 @@ async def list_runs(user_id: str | None, status: str | None, limit: int, offset:
                    w.ers_score, w.created_at
             FROM workflow_runs w
             LEFT JOIN approval_requests a ON a.workflow_id = w.id
-            WHERE (%s::uuid IS NULL OR w.user_id = %s::uuid)
+            WHERE w.demo_session_id IS NOT DISTINCT FROM %s::uuid
+              AND (%s::uuid IS NULL OR w.user_id = %s::uuid)
               AND (%s::text IS NULL OR w.status = %s)
             ORDER BY w.created_at DESC, w.id
             LIMIT %s OFFSET %s
@@ -393,17 +454,23 @@ async def get_trace(workflow_id: str, status: str, reviewer: bool) -> dict:
             "steps": steps, "events": events}
 
 
-async def get_stats() -> dict:
+async def get_stats(demo_session_id: str | None = None) -> dict:
     """
     Counts and averages over all workflows. A value that was never recorded is NOT
     counted as zero: each average says how many runs it was measured on, and is None
     when that number is 0.
     """
     async with get_connection() as conn, conn.cursor() as cur:
-        await cur.execute("SELECT status, COUNT(*) FROM workflow_runs GROUP BY status")
+        await cur.execute(
+            """SELECT status, COUNT(*) FROM workflow_runs
+               WHERE demo_session_id IS NOT DISTINCT FROM %s::uuid GROUP BY status""",
+            (demo_session_id,),
+        )
         by_status = dict(await cur.fetchall())
         await cur.execute(
-            "SELECT COALESCE(risk_tier, 'NOT_CLASSIFIED'), COUNT(*) FROM workflow_runs GROUP BY 1"
+            """SELECT COALESCE(risk_tier, 'NOT_CLASSIFIED'), COUNT(*) FROM workflow_runs
+               WHERE demo_session_id IS NOT DISTINCT FROM %s::uuid GROUP BY 1""",
+            (demo_session_id,),
         )
         by_tier = dict(await cur.fetchall())
         await cur.execute(
@@ -411,7 +478,8 @@ async def get_stats() -> dict:
             SELECT AVG(ers_score), COUNT(ers_score), AVG(latency_ms), COUNT(latency_ms),
                    SUM(total_tokens), COUNT(total_tokens)
             FROM workflow_runs
-            """
+            WHERE demo_session_id IS NOT DISTINCT FROM %s::uuid
+            """, (demo_session_id,),
         )
         ers, ers_n, latency, latency_n, tokens, tokens_n = await cur.fetchone()  # type: ignore[misc]
     return {

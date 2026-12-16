@@ -20,8 +20,9 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 # Route modules (import here to register with the app)
-from averon.api.routes import approvals, documents, health, workflows
+from averon.api.routes import approvals, demo, documents, health, workflows
 from averon.config import Settings, get_settings
+from averon.db.demo import SessionEnded, UsageLimit
 from averon.db.pool import close_pool, create_pool
 from averon.logging_config import setup_logging
 
@@ -35,6 +36,7 @@ _ERROR_CODES = {
     409: "CONFLICT",
     422: "SCHEMA_VALIDATION_ERROR",
     429: "RATE_LIMIT_EXCEEDED",
+    503: "SERVICE_UNAVAILABLE",
 }
 
 
@@ -119,6 +121,7 @@ def create_app() -> FastAPI:
         allow_credentials=False,   # auth is a Bearer header, never a cookie
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Retry-After"],   # the browser shows when a 429 can be retried
     )
 
     # -------------------------------------------------------------------------
@@ -138,6 +141,16 @@ def create_app() -> FastAPI:
             content=error_body(code, str(exc.detail)),
             headers=exc.headers,
         )
+
+    @app.exception_handler(UsageLimit)
+    async def usage_limit(request: Request, exc: UsageLimit) -> JSONResponse:
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else {}
+        return JSONResponse(error_body(_ERROR_CODES[429], str(exc)), 429, headers=headers)
+
+    @app.exception_handler(SessionEnded)
+    async def session_ended(request: Request, exc: SessionEnded) -> JSONResponse:
+        return JSONResponse(error_body(_ERROR_CODES[401], "Demo session ended."), 401,
+                            headers={"WWW-Authenticate": "Bearer"})
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(
@@ -171,6 +184,8 @@ def create_app() -> FastAPI:
     # All business routes under /api/v1
     # -------------------------------------------------------------------------
     app.include_router(health.router)
+    app.include_router(demo.bootstrap)
+    app.include_router(demo.router, prefix="/api/v1")
     app.include_router(workflows.router, prefix="/api/v1")
     app.include_router(approvals.router, prefix="/api/v1")
     app.include_router(documents.router, prefix="/api/v1")

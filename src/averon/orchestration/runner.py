@@ -10,15 +10,34 @@ and a database failure while recording is raised (and repaired by recover_runs).
 """
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
+
+from langsmith import tracing_context
 
 from averon.approval.approval_service import ApprovalService
+from averon.db import demo
 from averon.db import workflow_store as store
+from averon.db.pool import get_connection
 from averon.orchestration.graph import APPROVAL_NODE, resume_with_decision, validate_decision
 from averon.orchestration.state import WorkflowState
 
 logger = logging.getLogger(__name__)
 
 _approvals = ApprovalService()
+
+
+@asynccontextmanager
+async def execution_scope(workflow_id: str) -> AsyncIterator[str | None]:
+    """Rebind from durable ownership on every entry, including process recovery."""
+    async with get_connection() as conn, conn.cursor() as cur:
+        user_id, sid = await store.workflow_owner(cur, workflow_id)
+    token = demo.current_demo_run.set(workflow_id if sid else None)
+    try:
+        with tracing_context(enabled=False) if sid else nullcontext():
+            yield user_id
+    finally:
+        demo.current_demo_run.reset(token)
 
 
 def _config(workflow_id: str) -> dict:
@@ -68,7 +87,9 @@ async def run_workflow(graph, workflow_id: str, request_text: str, department: s
         "error": None,
     }
     try:
-        await graph.ainvoke(initial_state, config=_config(workflow_id))
+        async with execution_scope(workflow_id) as user_id:
+            initial_state["user_id"] = user_id
+            await graph.ainvoke(initial_state, config=_config(workflow_id))
     except Exception as exc:
         logger.exception("Workflow run failed", extra={"workflow_id": workflow_id})
         await store.mark_failed(workflow_id, f"{type(exc).__name__}: {exc}")
@@ -94,7 +115,8 @@ async def apply_decision(graph, workflow_id: str, decision: dict, reviewer: dict
     await _approvals.decide(workflow_id, decision, reviewer)
 
     try:
-        await resume_with_decision(graph, workflow_id, decision)
+        async with execution_scope(workflow_id):
+            await resume_with_decision(graph, workflow_id, decision)
     except Exception as exc:
         logger.exception("Resume after approval failed", extra={"workflow_id": workflow_id})
         await store.mark_failed(workflow_id, f"{type(exc).__name__}: {exc}")
@@ -116,7 +138,8 @@ async def recover_runs(graph) -> None:  # noqa: ANN001
         decision = await _approvals.decided(workflow_id) if paused else None
 
         if decision:
-            await resume_with_decision(graph, workflow_id, decision)
+            async with execution_scope(workflow_id):
+                await resume_with_decision(graph, workflow_id, decision)
             await _sync(graph, workflow_id)
         elif paused or state.values.get("terminal_status"):
             await _sync(graph, workflow_id)

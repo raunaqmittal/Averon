@@ -23,6 +23,7 @@ UNKNOWN_ID = "00000000-0000-4000-8000-000000000000"
 # Protection does not depend on this list: test_every_api_operation_requires_a_key reads
 # the routes from the running app, and auth sits on the routers.
 BUSINESS_ROUTES = {
+    ("GET", "/api/v1/me"),
     ("POST", "/api/v1/workflows"),
     ("GET", "/api/v1/workflows/{workflow_id}/status"),
     ("GET", "/api/v1/workflows/{workflow_id}"),
@@ -30,10 +31,12 @@ BUSINESS_ROUTES = {
     ("POST", "/api/v1/approvals/{workflow_id}/approve"),
     ("POST", "/api/v1/approvals/{workflow_id}/reject"),
 }
-PUBLIC_ROUTES = {("GET", "/health"), ("GET", "/ready")}
+DEMO_ONLY = {("POST", "/api/v1/demo/role"), ("DELETE", "/api/v1/demo/session")}
+PUBLIC_ROUTES = {("GET", "/health"), ("GET", "/ready"), ("POST", "/demo/sessions")}
 REVIEWER_ONLY = {r for r in BUSINESS_ROUTES if "/approvals/" in r[1]}
 
 BODIES = {
+    "/api/v1/demo/role": {"role": "FINANCE"},
     "/api/v1/workflows": {"request_text": "Order 4 mice at $95 each from CDW Corp."},
     "/api/v1/approvals/{workflow_id}/approve": {},
     "/api/v1/approvals/{workflow_id}/reject": {"rejection_reason": "no"},
@@ -66,9 +69,9 @@ def _assert_safe_error(resp, status: int, code: str) -> None:
 
 async def test_every_api_operation_requires_a_key(app, anon_client):
     """Every HTTP operation the app serves (read from its own OpenAPI schema) is either
-    one of the two public health checks or refuses a request without a key."""
+    a health check, the limited demo bootstrap, or refuses a request without a key."""
     operations = _app_routes(app)
-    assert operations >= BUSINESS_ROUTES                    # the known routes are all served
+    assert operations >= BUSINESS_ROUTES | DEMO_ONLY
 
     public = {op for op in operations if not op[1].startswith("/api/v1")}
     assert public == PUBLIC_ROUTES                          # nothing else is outside /api/v1
@@ -113,7 +116,7 @@ async def test_route_added_without_declaring_auth_is_still_protected(app, anon_c
             router.routes[:] = [r for r in router.routes if not r.path.endswith(PROBE)]
 
 
-@pytest.mark.parametrize("method, path", sorted(BUSINESS_ROUTES))
+@pytest.mark.parametrize("method, path", sorted(BUSINESS_ROUTES | DEMO_ONLY))
 async def test_business_route_refuses_missing_and_invalid_keys(anon_client, method, path):
     _assert_safe_error(await _call(anon_client, method, path), 401, "UNAUTHORIZED")
 
@@ -125,7 +128,7 @@ async def test_business_route_refuses_missing_and_invalid_keys(anon_client, meth
     _assert_safe_error(basic, 401, "UNAUTHORIZED")
 
 
-@pytest.mark.parametrize("method, path", sorted(BUSINESS_ROUTES))
+@pytest.mark.parametrize("method, path", sorted(BUSINESS_ROUTES | DEMO_ONLY))
 async def test_business_route_refuses_deactivated_user(anon_client, clean_db, method, path):
     with psycopg.connect(clean_db, autocommit=True) as conn:
         conn.execute("UPDATE users SET is_active = FALSE WHERE email = 'finance@averon.test'")
@@ -387,7 +390,7 @@ async def test_not_found_and_conflict_use_the_same_error_shape(client):
 
 async def test_internal_error_body_hides_exception_details(anon_client, monkeypatch):
     """An unexpected failure deep in the stack must not leak its message to the client."""
-    async def explode(workflow_id):
+    async def explode(workflow_id, demo_session_id=None):
         raise RuntimeError("could not connect: postgresql://averon:S3cr3tPass@db.internal/prod")
 
     monkeypatch.setattr(store, "get_run", explode)

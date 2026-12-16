@@ -10,12 +10,23 @@ const BASE = import.meta.env.VITE_API_URL ?? "";
 // ---------------------------------------------------------------------------
 const KEY_NAME = "averon_api_key";
 
+const PENDING = "averon_pending";
+let requests = new AbortController();
+
 export function getKey(): string | null {
   return sessionStorage.getItem(KEY_NAME);
 }
 
+function useKey(key: string | null) {
+  requests.abort();
+  requests = new AbortController();
+  if (key) sessionStorage.setItem(KEY_NAME, key);
+  else sessionStorage.removeItem(KEY_NAME);
+}
+
 export function clearKey(): void {
-  sessionStorage.removeItem(KEY_NAME);
+  useKey(null);
+  sessionStorage.removeItem(PENDING);
 }
 
 // Called whenever the server answers 401, so the app can return to the sign-in page.
@@ -30,7 +41,7 @@ export function setUnauthorizedHandler(handler: () => void): void {
 
 /** status 0 = the server could not be reached at all. */
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public retryAfter?: number) {
     super(message);
   }
 }
@@ -64,7 +75,8 @@ interface SendOptions {
 }
 
 async function send(path: string, options: SendOptions = {}) {
-  const key = options.key ?? getKey();
+  const key = options.key === undefined ? getKey() : options.key;
+  const current = requests.signal;
   const headers: Record<string, string> = { ...options.headers };
   if (key) headers["Authorization"] = `Bearer ${key}`;
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
@@ -73,6 +85,7 @@ async function send(path: string, options: SendOptions = {}) {
   try {
     res = await fetch(`${BASE}${path}`, {
       method: options.method ?? "GET",
+      signal: AbortSignal.any([current, AbortSignal.timeout(options.method ? 120000 : 30000)]),
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     });
@@ -83,12 +96,21 @@ async function send(path: string, options: SendOptions = {}) {
 
   const body = await res.json().catch(() => null);
 
+  if (current.aborted) throw new ApiError(0, "Session changed.");
   if (res.status === 401) {
-    clearKey();
-    onUnauthorized();
-    throw new ApiError(401, "Your API key is missing or no longer valid. Please sign in again.");
+    if (key && key === getKey()) {
+      clearKey();
+      onUnauthorized();
+    }
+    throw new ApiError(401, "Your credentials have expired or are invalid. Please sign in again.");
   }
-  if (!res.ok) throw new ApiError(res.status, messageFrom(res.status, body));
+  if (!res.ok) {
+    const retry = Number(res.headers?.get("Retry-After"));
+    throw new ApiError(res.status, messageFrom(res.status, body), retry > 0 ? retry : undefined);
+  }
+  if (body === null && res.status !== 204) {
+    throw new ApiError(0, "No confirmation received. Reconnect and try again.");
+  }
 
   return { status: res.status, body };
 }
@@ -101,28 +123,51 @@ async function get<T>(path: string): Promise<T> {
 // Sign-in
 // ---------------------------------------------------------------------------
 
-export type Role = "REQUESTER" | "REVIEWER";
+export type DemoRole = "REQUESTER" | "MANAGER" | "FINANCE";
 
-/**
- * Which kind of user this key belongs to, found by asking for the reviewer inbox:
- * 200 → reviewer, 403 → signed in but not a reviewer. A 401 or a network/server
- * error is thrown, so a server problem is never mistaken for a requester or a bad key.
- */
-export async function probeRole(key?: string): Promise<Role> {
-  try {
-    await send("/api/v1/approvals/pending", { key });
-    return "REVIEWER";
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 403) return "REQUESTER";
-    throw err;
-  }
+export interface Identity {
+  is_demo: boolean;
+  role: DemoRole | "ADMIN";
+  user_id: string;
+  label: string;
+  roles: DemoRole[];
+  can_submit: boolean;
+  can_review: boolean;
+  expires_at?: string;
+  runs_remaining?: number;
+  edits_remaining?: number;
 }
 
-/** Check the key with the server; store it only if the server accepts it. */
-export async function signIn(key: string): Promise<Role> {
-  const role = await probeRole(key.trim());
-  sessionStorage.setItem(KEY_NAME, key.trim());
-  return role;
+export async function getIdentity(key?: string): Promise<Identity> {
+  return (await send("/api/v1/me", { key })).body;
+}
+
+export async function signIn(key: string): Promise<Identity> {
+  const user = await getIdentity(key.trim());
+  if (user.is_demo) throw new ApiError(403, "Use a staff API key to sign in here.");
+  useKey(key.trim());
+  return user;
+}
+
+function acceptDemo({ token, ...user }: Identity & { token: string }): Identity {
+  if (!token || !user.is_demo) throw new ApiError(0, "Demo access could not be confirmed.");
+  useKey(token);
+  return user;
+}
+
+export async function startDemo() {
+  const { body } = await send("/demo/sessions", { method: "POST", key: null });
+  return acceptDemo(body);
+}
+
+export async function switchRole(role: DemoRole) {
+  const { body } = await send("/api/v1/demo/role", { method: "POST", body: { role } });
+  return acceptDemo(body);
+}
+
+export async function endDemo() {
+  await send("/api/v1/demo/session", { method: "DELETE" });
+  clearKey();
 }
 
 // ---------------------------------------------------------------------------
@@ -133,7 +178,7 @@ export async function signIn(key: string): Promise<Role> {
 export async function checkReady(): Promise<boolean> {
   try {
     const res = await fetch(`${BASE}/ready`, { signal: AbortSignal.timeout(5000) });
-    return res.ok;
+    return res.ok && res.headers.get("content-type")?.includes("application/json") === true;
   } catch {
     return false;
   }
@@ -146,12 +191,17 @@ export async function checkReady(): Promise<boolean> {
 // One Idempotency-Key per logical submission: the same text + department keeps the
 // same key, so a retry or a double click returns the original workflow. A changed
 // form, or a finished submission, gets a new key.
-let pending: { form: string; key: string } | null = null;
+export function pendingRequest(): { form: string; key: string } | null {
+  return JSON.parse(sessionStorage.getItem(PENDING) ?? "null");
+}
 
 export function idempotencyKeyFor(text: string, department: string): string {
   const form = JSON.stringify([text, department]);
-  if (pending?.form !== form) pending = { form, key: crypto.randomUUID() };
-  return pending.key;
+  const pending = pendingRequest();
+  if (pending?.form === form) return pending.key;
+  const key = crypto.randomUUID();
+  sessionStorage.setItem(PENDING, JSON.stringify({ form, key }));
+  return key;
 }
 
 export async function submitWorkflow(text: string, department?: string): Promise<string> {
@@ -161,7 +211,8 @@ export async function submitWorkflow(text: string, department?: string): Promise
     headers: { "Idempotency-Key": key },
     body: { request_text: text, department: department || null },
   });
-  pending = null; // accepted — the next submission is a new one
+  if (!body.workflow_id) throw new ApiError(0, "No confirmation received. Retry this request.");
+  if (pendingRequest()?.key === key) sessionStorage.removeItem(PENDING);
   return body.workflow_id; // the original workflow if this key was already used
 }
 

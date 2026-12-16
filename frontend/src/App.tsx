@@ -1,159 +1,274 @@
-import { useEffect, useState } from "react";
-import SubmitPage from "./pages/SubmitPage";
-import StatusPage from "./pages/StatusPage";
+import { useCallback, useEffect, useState } from "react";
+import { listPendingApprovals, submitWorkflow, type DemoRole } from "./api/client";
+import { Icon, Mark } from "./components/Icon";
+import { Banner, Choice, Detail, Dialog, Empty, PageHead, Progress, Shell } from "./components/Workspace";
+import { Notice, useLoad } from "./components/ui";
 import ApprovalPage from "./pages/ApprovalPage";
-import SignInPage from "./pages/SignInPage";
-import RequestsPage from "./pages/RequestsPage";
 import InboxPage from "./pages/InboxPage";
-import StatsPage from "./pages/StatsPage";
 import PoliciesPage from "./pages/PoliciesPage";
-import {
-  checkReady, clearKey, errorMessage, getKey, probeRole, setUnauthorizedHandler,
-  type PendingApproval, type Role,
-} from "./api/client";
+import RequestsPage from "./pages/RequestsPage";
+import SignInPage from "./pages/SignInPage";
+import StatsPage from "./pages/StatsPage";
+import StatusPage from "./pages/StatusPage";
+import SubmitPage, { draftKey } from "./pages/SubmitPage";
+import { useSession } from "./useSession";
 import "./App.css";
 
-type View = "submit" | "requests" | "detail" | "inbox" | "decision" | "stats" | "policies";
+const destinations = {
+  new: "New request", requests: "My requests", inbox: "Inbox",
+  policies: "Policies", stats: "Statistics",
+};
+type Page = keyof typeof destinations;
+type Panel = "menu" | "roles" | "session" | "login" | "exit";
+const roleNames = { REQUESTER: "Requester", MANAGER: "Manager", FINANCE: "Finance" };
+
+function route() {
+  const [, name, id] = location.hash.split("/");
+  const page: Page = Object.prototype.hasOwnProperty.call(destinations, name) ? name as Page : "new";
+  return { page, id: /^[\da-f-]{36}$/i.test(id) ? id : "" };
+}
+
+function go(page: Page, id = "") {
+  location.hash = "/" + page + (id ? "/" + id : "");
+}
+
+function Review({ id, onDone }: { id: string; onDone: (id: string) => void }) {
+  const { data, loading, error, reload } = useLoad(listPendingApprovals, [id]);
+  const item = data?.find(request => request.workflow_id === id);
+  if (item) return <ApprovalPage item={item} onDone={onDone} onBack={() => go("inbox")} />;
+  return <div className="card">
+    <Notice loading={loading} error={error} onRetry={reload}
+            empty="This request is no longer in your approval inbox." />
+    <button className="quiet" onClick={() => go("inbox")}>Back to inbox</button>
+  </div>;
+}
 
 export default function App() {
-  const [role, setRole] = useState<Role | null>(null);      // null = not signed in
-  const [checking, setChecking] = useState(getKey() !== null); // a stored key is being re-checked
-  const [notice, setNotice] = useState<string | null>(null);  // shown on the sign-in page
-  const [view, setView] = useState<View>("submit");
-  const [workflowId, setWorkflowId] = useState<string | null>(null);
-  const [reviewing, setReviewing] = useState<PendingApproval | null>(null);
-
-  const isReviewer = role === "REVIEWER";
-
-  // Render Free has a 15-minute idle sleep.
-  // Poll /ready on first load so users see a friendly banner instead of an error.
-  const [apiReady, setApiReady] = useState<boolean | null>(null);
+  const [{ page, id }, setRoute] = useState(route);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [guide, setGuide] = useState(() => sessionStorage.getItem("averon_guide") !== "off");
+  const home = useCallback(() => {
+    setPanel(null);
+    go("new");
+  }, []);
+  const session = useSession(home);
+  const { user, busy, restoring, message, minutes, ready, slow, retryIn } = session;
+  const demo = !user || user.is_demo;
+  const reviewer = !!user?.can_review;
+  const restricted = page === "inbox" || page === "stats";
+  const pages = (Object.keys(destinations) as Page[]).filter(key =>
+    demo || reviewer || (key !== "inbox" && key !== "stats"));
+  const active = user ? page : "new";
+  const staffId = !demo ? user.user_id : undefined;
+  const runs = user?.runs_remaining;
 
   useEffect(() => {
-    let tries = 0;
-    const MAX_TRIES = 20; // 20 × 3s = 60s max wait
-
-    async function poll() {
-      const ready = await checkReady();
-      if (ready) {
-        setApiReady(true);
-        return;
-      }
-      tries++;
-      if (tries < MAX_TRIES) {
-        setTimeout(poll, 3000);
-      } else {
-        setApiReady(false); // Gave up — still show app
-      }
-    }
-
-    poll();
+    const navigate = () => {
+      setRoute(route());
+      setPanel(null);
+      window.scrollTo(0, 0);
+      document.querySelector("main")?.focus({ preventScroll: true });
+    };
+    window.addEventListener("hashchange", navigate);
+    return () => window.removeEventListener("hashchange", navigate);
   }, []);
 
-  // Any 401 from the API (the client has already removed the key) → back to sign-in
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      setRole(null);
-      setNotice("Your API key is missing or no longer valid. Please sign in again.");
+    document.title = (id ? "Purchase request" : destinations[active]) + " · Averon";
+  }, [active, id]);
+
+  function toggleGuide() {
+    sessionStorage.setItem("averon_guide", guide ? "off" : "on");
+    setGuide(!guide);
+  }
+
+  const close = () => setPanel(null);
+
+  function navigate(next: Page) {
+    close();
+    session.setMessage("");
+    if (next === "new" && user?.is_demo && !user.can_submit) select("REQUESTER", "new");
+    else if (user || next === "new") go(next);
+    else session.run("Opening…", async () => go(next)); // the first visit starts a private demo
+  }
+
+  function select(role: DemoRole, next?: Page) {
+    close();
+    session.run("Switching role…", async actor => {
+      if (next) go(next);
+      else if (!actor.can_review && restricted) go(id ? "requests" : "new", id);
+      else if (actor.can_review && active === "new") go("inbox");
+    }, role);
+  }
+
+  function submit(text: string, department: string) {
+    session.run("Submitting…", async () => {
+      const workflow = await submitWorkflow(text, department);
+      go("requests", workflow);
+      await session.refresh();
     });
-  }, []);
-
-  // A key from earlier in this tab (page refresh): ask the server who it belongs to.
-  // A network or server error keeps the key — only a 401 removes it.
-  useEffect(() => {
-    if (getKey() === null) return;
-    probeRole()
-      .then(setRole)
-      .catch((err) => setNotice(errorMessage(err)))
-      .finally(() => setChecking(false));
-  }, []);
-
-  // Always start on Submit: the previous user may have been on a reviewer-only page,
-  // which a requester cannot see (the page would be blank).
-  function signedIn(newRole: Role) {
-    setNotice(null);
-    setView("submit");
-    setRole(newRole);
   }
 
-  function signOut() {
-    clearKey();
-    setRole(null);
-    setNotice(null);
-    setWorkflowId(null);
-    setReviewing(null);
-    setView("submit");
+  function navButton(next: Page, mobile: boolean) {
+    const label = !demo && reviewer && next === "requests" ? "All requests" : destinations[next];
+    if (mobile) return <Choice key={next} onClick={() => navigate(next)}>{label}</Choice>;
+    return <button key={next} disabled={!!busy || restoring} onClick={() => navigate(next)}
+      aria-current={active === next ? "page" : undefined}
+      className={active === next ? "selected" : ""}>{label}</button>;
   }
 
-  function open(id: string) {
-    setWorkflowId(id);
-    setView("detail");
-  }
+  const notice = message || ready === false ? (
+    <Banner title={retryIn ? "Please wait" : ready === false ? "Connection unavailable" : "Request update"}
+      action={ready === false || restoring
+        ? <button className="quiet" disabled={!!busy} onClick={session.reconnect}>Reconnect</button>
+        : <button className="quiet" onClick={() => session.setMessage("")}>Dismiss</button>}>
+      {message || "The service hasn’t responded. Your draft is still here."}
+      {retryIn > 0 && ` Try again in ${retryIn > 90 ? `about ${Math.ceil(retryIn / 60)} minutes` : `${retryIn} seconds`}.`}
+    </Banner>
+  ) : slow ? (
+    <Banner title="Connecting to Averon">The service can take about a minute to wake up. {busy ? "Keep this tab open." : "You can keep editing."}</Banner>
+  ) : null;
 
-  function navButton(target: View, label: string) {
-    return (
-      <button onClick={() => setView(target)} className={view === target ? "active" : ""}>
-        {label}
+  // Demo only: reviewer buttons for the inbox and for pages a requester cannot open.
+  const reviewers = demo && <div className="rolebuttons">
+    {(["MANAGER", "FINANCE"] as const).map(role => (
+      <button key={role} className="quiet" disabled={role === user?.role || !!busy}
+              onClick={() => select(role, active)}>
+        <Icon name="user" size={16} />{roleNames[role]}{role === user?.role && " · Current"}
       </button>
-    );
-  }
+    ))}
+  </div>;
+
+  const usage = <button className="usage" onClick={() => setPanel("session")} disabled={!!busy || restoring}>
+    <Icon name="guide" size={15} />
+    {user ? demo ? "Demo" : "Staff" : "Private demo"}
+    <b>·</b>
+    {user ? demo ? `${runs} ${runs === 1 ? "run" : "runs"} left` : user.label : "No key needed"}
+    <Icon name="down" size={14} />
+  </button>;
 
   return (
-    <div className="app">
-      {/* Demo notice — Rule 10: free-tier Gemini trains on data */}
-      <div className="demo-banner">
-        🔒 Demo Mode — Synthetic Data Only. No real procurement data is submitted.
+    <div className={`app${guide ? "" : " nohelp"}`}>
+      <div className="body">
+        <header>
+          <div className="headin">
+            <button className="menu" aria-label="Open navigation" disabled={!!busy || restoring}
+                    onClick={() => setPanel("menu")}><Icon name="menu" size={21} /></button>
+            <button className="brand" aria-label="Averon home" disabled={!!busy || restoring}
+                    onClick={() => navigate("new")}><Mark />Averon</button>
+            <nav aria-label="Workspace">{pages.map(next => navButton(next, false))}</nav>
+            <div className="right">
+              <button className="guide" aria-pressed={guide} aria-label="Guide me" onClick={toggleGuide}>
+                <Icon name="guide" size={17} /><span>Guide me</span><i />
+              </button>
+              <button className="role" onClick={() => setPanel(demo ? "roles" : "session")}
+                      disabled={restoring || !!busy} aria-haspopup="dialog">
+                <span className="avatar"><Icon name="user" size={15} /></span>
+                {user?.label ?? (restoring ? "Connecting" : "Requester")}<Icon name="down" size={14} />
+              </button>
+            </div>
+          </div>
+        </header>
+        <main tabIndex={-1}>
+          {user?.is_demo && minutes <= 5 && <Banner title="Session ending soon">
+            {minutes > 0 ? `About ${minutes} min remaining.` : "Your session is ending."} Your draft stays in this tab. History is private to this session.
+          </Banner>}
+          {active !== "new" && notice}
+          {active !== "new" && busy && <p role="status" className="busy">{busy}</p>}
+          {restoring ? <>
+            {notice}
+            {ready !== false && !message && <p role="status" className="spinner">Restoring your workspace…</p>}
+            {(ready === false || message) && <button className="quiet" onClick={() => session.reset("")}>Forget this login</button>}
+          </> : active === "new" ? <>
+            <Progress step={0}>{usage}</Progress>
+            <SubmitPage key={staffId ?? "demo"} staffId={staffId} guide={guide} hideGuide={toggleGuide}
+              busy={busy} onSubmit={submit} exhausted={runs === 0} canSubmit={user?.can_submit ?? true}
+              onRequester={() => select("REQUESTER", "new")} onHistory={() => navigate("requests")}
+              notice={notice} />
+          </> : (
+            <Shell.Provider key={user?.user_id} value={{ guide, hideGuide: toggleGuide, usage }}>
+              {restricted && !reviewer ? <>
+                <PageHead head={active === "inbox" ? "Approval inbox" : "Statistics"}>
+                  {demo ? "Your requester role cannot decide purchases. Choose a demo reviewer to continue."
+                        : "Only a reviewer can open this page."}
+                </PageHead>
+                <Empty title={demo ? "Choose a reviewer" : "Reviewer access"} action={reviewers}>
+                  {demo ? "Manager handles standard reviews. Finance can also review escalated purchases."
+                        : "Your account can submit and track requests."}
+                </Empty>
+              </> : <>
+                {active === "requests" && (id ?
+                  <StatusPage key={id} workflowId={id} isReviewer={reviewer} usage={usage}
+                    onOpenInbox={() => navigate("inbox")} demo={demo} guide={guide} /> :
+                  <RequestsPage isReviewer={reviewer && !demo} onOpen={wf => go("requests", wf)}
+                    onNew={() => navigate("new")} />)}
+                {active === "policies" && <PoliciesPage />}
+                {active === "inbox" && (id ?
+                  <Review key={id} id={id} onDone={wf => { go("requests", wf); void session.refresh(); }} /> :
+                  <InboxPage role={user!.label} roles={reviewers}
+                    onReview={item => go("inbox", item.workflow_id)} />)}
+                {active === "stats" && <StatsPage />}
+              </>}
+            </Shell.Provider>
+          )}
+        </main>
+        <footer>
+          <span><Mark size={16} />Synthetic data only · AI processing · No real orders</span>
+          <div>
+            {!user && !restoring && <button className="link" onClick={() => setPanel("login")} disabled={!!busy}>Staff sign in</button>}
+            <button className="link" onClick={() => setPanel("session")} disabled={!!busy || restoring}>
+              {demo ? "Demo controls" : "Staff account"}<Icon name="next" size={14} />
+            </button>
+          </div>
+        </footer>
       </div>
 
-      {/* Render cold-start warmup banner */}
-      {apiReady === false && (
-        <div className="warmup-banner">
-          ⏳ Backend is waking up from sleep (Render Free). This takes ~30–60s.
-          Please wait…
+      {panel === "menu" && <Dialog title="Averon" close={close}>
+        {pages.map(next => navButton(next, true))}
+        <Choice onClick={() => setPanel("session")}>{demo ? "Demo controls" : "Staff account"}</Choice>
+      </Dialog>}
+      {panel === "roles" && <Dialog title="Switch demo role" close={close}>
+        <p>Each role has its own permissions in this private demo. Switching roles never decides a request.</p>
+        {(user?.roles ?? Object.keys(roleNames) as DemoRole[]).map(role => <Choice key={role} disabled={role === user?.role} onClick={() => select(role)}>
+            {roleNames[role]}{role === user?.role ? " · Current" : ""}
+          </Choice>)}
+        <Choice onClick={() => setPanel("session")}>Demo controls</Choice>
+        {!user && <Choice onClick={() => setPanel("login")}>Staff sign in</Choice>}
+      </Dialog>}
+      {panel === "session" && <Dialog title={demo ? "Private demo" : "Staff account"} close={close}>
+        <p>{demo ? "Use synthetic data only. AI providers process submitted requests. Ending access leaves recorded activity on the server." : "Your API key is held in this tab."}</p>
+        {user && <Detail label="Current role">{user.label}</Detail>}
+        {user?.is_demo && <>
+          <Detail label="New runs remaining">{runs}</Detail>
+          <Detail label="Edit rechecks remaining">{user.edits_remaining}</Detail>
+          <Detail label="Session expires">{new Date(user.expires_at!).toLocaleTimeString()}</Detail>
+          <p>Shared AI limits can also affect availability.</p>
+          <Choice onClick={() => setPanel("roles")}>Switch demo role</Choice>
+        </>}
+        {!user && <>
+          <Choice onClick={() => { close(); session.run("Starting demo…", async () => {}); }}>Start private demo</Choice>
+          <Choice onClick={() => setPanel("login")}>Staff sign in</Choice>
+        </>}
+        {user && <Choice onClick={() => setPanel("exit")}>{demo ? "End demo" : "Sign out"}</Choice>}
+      </Dialog>}
+      {panel === "exit" && <Dialog title={demo ? "End this demo?" : "Sign out?"} close={close}>
+        <p>This clears your draft and access in this tab. {demo && "You won’t be able to reopen this session."}</p>
+        <div className="actions">
+          <button className="quiet" onClick={close}>Cancel</button>
+          <button className="primary" onClick={async () => {
+            close();
+            if (await session.signOut()) sessionStorage.removeItem(draftKey(staffId));
+          }}>{demo ? "End demo" : "Sign out"}</button>
         </div>
-      )}
-      {apiReady === null && (
-        <div className="warmup-banner">
-          🔄 Connecting to Averon API…
-        </div>
-      )}
-
-      <header className="app-header">
-        <h1>⚡ Averon — ProcureGuard Ops</h1>
-        {role && (
-          <nav>
-            {navButton("submit", "Submit Request")}
-            {navButton("requests", isReviewer ? "All Requests" : "My Requests")}
-            {isReviewer && navButton("inbox", "Approval Inbox")}
-            {isReviewer && navButton("stats", "Statistics")}
-            {navButton("policies", "Policies")}
-            <button onClick={signOut}>Sign out ({isReviewer ? "reviewer" : "requester"})</button>
-          </nav>
-        )}
-      </header>
-
-      <main className="app-main">
-        {checking && <p className="spinner">Checking your sign-in…</p>}
-        {!checking && !role && <SignInPage notice={notice} onSignedIn={signedIn} />}
-
-        {role && view === "submit" && <SubmitPage onSubmitted={open} />}
-        {role && view === "requests" && <RequestsPage isReviewer={isReviewer} onOpen={open} />}
-        {/* key: a different request gets a fresh page, never the previous one's packet or trace */}
-        {role && view === "detail" && workflowId && (
-          <StatusPage key={workflowId} workflowId={workflowId} isReviewer={isReviewer}
-                      onOpenInbox={() => setView("inbox")} />
-        )}
-        {role && view === "policies" && <PoliciesPage />}
-
-        {/* Reviewer-only pages: a requester can never reach these */}
-        {isReviewer && view === "inbox" && (
-          <InboxPage onReview={(item) => { setReviewing(item); setView("decision"); }} />
-        )}
-        {isReviewer && view === "decision" && reviewing && (
-          <ApprovalPage item={reviewing} onDone={open} onBack={() => setView("inbox")} />
-        )}
-        {isReviewer && view === "stats" && <StatsPage />}
-      </main>
+      </Dialog>}
+      {panel === "login" && <Dialog title="Staff sign in" close={close}>
+        <SignInPage onSignedIn={actor => {
+          session.setUser(actor);
+          session.setMessage("");
+          close();
+          if (page === "new") go("new");
+        }} />
+      </Dialog>}
     </div>
   );
 }

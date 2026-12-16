@@ -3,8 +3,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError, approveWorkflow, clearKey, errorMessage, getKey, getWorkflowResult,
-  getWorkflowStatus, idempotencyKeyFor, listWorkflows, probeRole, rejectWorkflow,
-  setUnauthorizedHandler, signIn, submitWorkflow,
+  getWorkflowStatus, idempotencyKeyFor, listWorkflows, getIdentity, rejectWorkflow,
+  setUnauthorizedHandler, signIn, submitWorkflow, startDemo, switchRole, endDemo,
 } from "./client";
 
 const KEY = "test-key-finance-xxxxxxxxxxxxxxxxxxxxxxxx";
@@ -99,22 +99,54 @@ describe("authentication", () => {
 });
 
 describe("sign-in and role detection", () => {
-  it("200 from the reviewer inbox means reviewer; the key is stored trimmed", async () => {
-    fetchMock.mockResolvedValue(reply(200, { pending: [] }));
+  const staff = { role: "FINANCE", is_demo: false, user_id: "staff", can_review: true };
+  const demo = { is_demo: true, user_id: "one", token: "first", role: "REQUESTER" };
 
-    expect(await signIn(`  ${KEY}\n`)).toBe("REVIEWER");
-
-    expect(call().url).toBe("/api/v1/approvals/pending");
+  it("checks a trimmed staff key with /me without probing the inbox", async () => {
+    fetchMock.mockResolvedValue(reply(200, staff));
+    expect(await signIn(`  ${KEY}  `)).toEqual(staff);
+    expect(call().url).toBe("/api/v1/me");
     expect(call().headers["Authorization"]).toBe(`Bearer ${KEY}`);
     expect(getKey()).toBe(KEY);
   });
 
-  it("403 means a signed-in requester", async () => {
-    fetchMock.mockResolvedValue(errorReply(403, "Your role is not allowed to do this."));
+  it("bootstraps without a key, rotates the bearer on switch and revokes it on exit", async () => {
+    fetchMock.mockResolvedValueOnce(reply(201, demo))
+      .mockResolvedValueOnce(reply(200, { ...demo, token: "second", user_id: "two", role: "MANAGER" }))
+      .mockResolvedValueOnce(reply(204, null));
+    const me = await startDemo();
+    expect(me).not.toHaveProperty("token");
+    expect(call()).toMatchObject({ url: "/demo/sessions", method: "POST", headers: {} });
+    expect((await switchRole("MANAGER")).user_id).toBe("two");
+    expect(call(1)).toMatchObject({ url: "/api/v1/demo/role", method: "POST",
+      body: { role: "MANAGER" }, headers: { Authorization: "Bearer first" } });
+    await endDemo();
+    expect(call(2)).toMatchObject({ url: "/api/v1/demo/session", method: "DELETE",
+      headers: { Authorization: "Bearer second" } });
+    expect(getKey()).toBeNull();
+  });
 
-    expect(await signIn(KEY)).toBe("REQUESTER");
-    expect(getKey()).toBe(KEY);
+  it("never logs out the new actor on a stale 401", async () => {
+    fetchMock.mockResolvedValueOnce(reply(201, demo));
+    await startDemo();
+    let finish!: (r: unknown) => void;
+    fetchMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(reply(200, { ...demo, role: "FINANCE", token: "next" }));
+    const old = getIdentity().catch(() => null);
+    await switchRole("FINANCE");
+    finish(errorReply(401, "Stale"));
+    await old;
+    expect(getKey()).toBe("next");
     expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("keeps an active session on failed rotation and reports retry timing", async () => {
+    fetchMock.mockResolvedValueOnce(reply(201, demo)).mockResolvedValueOnce({
+      ...errorReply(429, "Busy"), headers: new Headers({ "Retry-After": "5" }),
+    });
+    await startDemo();
+    expect(await failure(switchRole("MANAGER"))).toMatchObject({ status: 429, retryAfter: 5 });
+    expect(getKey()).toBe("first");
   });
 
   it("401 means a bad key: nothing is stored", async () => {
@@ -138,7 +170,7 @@ describe("sign-in and role detection", () => {
     stored.set("averon_api_key", KEY);
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
 
-    const err = await failure(probeRole());
+    const err = await failure(getIdentity());
 
     expect(err.status).toBe(0);
     expect(err.message).toMatch(/Cannot reach the server/);
@@ -203,6 +235,17 @@ describe("submitting a request", () => {
     expect(first).toMatch(/^[0-9a-f-]{36}$/);
     expect(call(1).headers["Idempotency-Key"]).toBe(first);
     expect(call(1).body).toEqual({ request_text: text, department: "IT" });
+  });
+
+  it("persists an uncertain request across reload and clears it at logout", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await failure(submitWorkflow(text, "IT"));
+    vi.resetModules();
+    const reloaded = await import("./client");
+    const first = call().headers["Idempotency-Key"];
+    expect(reloaded.idempotencyKeyFor(text, "IT")).toBe(first);
+    reloaded.clearKey();
+    expect(reloaded.idempotencyKeyFor(text, "IT")).not.toBe(first);
   });
 
   it("uses a new key after a successful submission, and when the form changes", async () => {

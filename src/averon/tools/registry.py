@@ -176,7 +176,7 @@ class ToolRegistry:
                 return {"ok": True, "data": data, "degraded": False}
 
             if tool_name == "check_budget":
-                budget = await self._erp.check_budget(args["cost_center"])
+                budget = await self._erp.check_budget(args["cost_center"], workflow_id)
                 if budget:
                     data = {**budget.__dict__, "available_usd": budget.available_usd}
                 else:

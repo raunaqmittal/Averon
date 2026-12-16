@@ -34,6 +34,8 @@ class User:
     id: str
     email: str
     role: str   # REQUESTER | MANAGER | FINANCE | ADMIN
+    demo_session_id: str | None = None
+    generation: int = 0
 
 
 async def current_user(

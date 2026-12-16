@@ -1,0 +1,115 @@
+import { createContext, Fragment, useContext, useEffect, useRef, type ReactNode } from "react";
+import { Icon, type IconName } from "./Icon";
+
+export function Dialog({ title, close, children }: {
+  title: string; close: () => void; children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = ref.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return (
+    <dialog ref={ref} aria-labelledby="dialog-title" onCancel={close}
+      onClick={e => {
+        if (e.target !== e.currentTarget) return;
+        const b = e.currentTarget.getBoundingClientRect();
+        if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) close();
+      }}>
+      <div className="bar">
+        <h2 id="dialog-title">{title}</h2>
+        <button aria-label="Close" onClick={close}><Icon name="close" size={19} /></button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
+
+export function Choice({ children, onClick, disabled }: {
+  children: ReactNode; onClick: () => void; disabled?: boolean;
+}) {
+  return <button className="dlgbtn" onClick={onClick} disabled={disabled}>
+    {children}<Icon name="next" size={16} />
+  </button>;
+}
+
+export function Banner({ title, children, action }: {
+  title: string; children: ReactNode; action?: ReactNode;
+}) {
+  return <div role="status" className="notice">
+    <Icon name="info" size={19} />
+    <div><strong>{title}</strong><p>{children}</p></div>
+    {action}
+  </div>;
+}
+
+export function Finding({ icon, title, children }: {
+  icon: IconName; title: string; children: ReactNode;
+}) {
+  return <div className="finding">
+    <Icon name={icon} size={19} />
+    <div><strong>{title}</strong><p>{children}</p></div>
+  </div>;
+}
+
+export function Progress({ step, children }: { step: number; children?: ReactNode }) {
+  return <div className="progress">
+    <div className="path" aria-label="Purchase progress">
+      {["Request", "Checks", "Decision"].map((name, i) => (
+        <Fragment key={name}>
+          {i > 0 && <b />}
+          <span className={step === i ? "now" : step > i ? "complete" : ""}
+                aria-current={step === i ? "step" : undefined}>
+            <i>{step > i ? <Icon name="check" size={14} /> : i + 1}</i>{name}
+          </span>
+        </Fragment>
+      ))}
+    </div>
+    {children}
+  </div>;
+}
+
+export function Detail({ label, children }: { label: string; children: ReactNode }) {
+  return <div className="detail"><span>{label}</span><strong>{children}</strong></div>;
+}
+
+// What every page needs from the shell: the guidance switch and the usage chip.
+export const Shell = createContext<{ guide: boolean; hideGuide: () => void; usage: ReactNode }>(
+  { guide: true, hideGuide: () => {}, usage: null });
+
+/** Page title with the usage chip beside it. */
+export function PageHead({ head, children }: { head: string; children: ReactNode }) {
+  return <div className="simplebar">
+    <div className="intro"><div><h1>{head}</h1><p>{children}</p></div></div>
+    {useContext(Shell).usage}
+  </div>;
+}
+
+/** Optional guidance. Hidden for the whole app when "Guide me" is off. */
+export function Tip({ children }: { children: ReactNode }) {
+  const { guide, hideGuide } = useContext(Shell);
+  if (!guide) return null;
+  return <div className="tip">
+    <Icon name="guide" size={18} /><span>{children}</span>
+    <button aria-label="Hide guidance" onClick={hideGuide}><Icon name="close" size={16} /></button>
+  </div>;
+}
+
+export function Empty({ title, children, action }: {
+  title: string; children: ReactNode; action?: ReactNode;
+}) {
+  return <div className="emptybox">
+    <Icon name="inbox" size={27} /><h2>{title}</h2><p>{children}</p>{action}
+  </div>;
+}
+
+export function Filters({ options, value, onChange }: {
+  options: [string, string][]; value: string; onChange: (value: string) => void;
+}) {
+  return <div className="filters">
+    {options.map(([key, label]) => (
+      <button key={key} aria-pressed={value === key} onClick={() => onChange(key)}>{label}</button>
+    ))}
+  </div>;
+}

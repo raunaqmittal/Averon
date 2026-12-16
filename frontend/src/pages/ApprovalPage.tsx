@@ -56,7 +56,7 @@ export default function ApprovalPage({ item, onDone, onBack }: Props) {
   return (
     <div className="card">
       <div className="toolbar">
-        <h2 style={{ margin: 0 }}>🔔 Approval required</h2>
+        <h2 style={{ margin: 0 }}>Approval required</h2>
         <button className="btn" onClick={onBack}>← Back to inbox</button>
       </div>
       <p className="hint">
@@ -103,7 +103,7 @@ export default function ApprovalPage({ item, onDone, onBack }: Props) {
 
       <button className="btn btn-success" disabled={busy || qtyInvalid}
               onClick={() => decide(() => approveWorkflow(item.workflow_id, newQty, note))}>
-        {busy ? "Processing…" : newQty !== undefined ? `✓ Approve with quantity ${editQty}` : "✓ Approve"}
+        {busy ? "Processing…" : newQty !== undefined ? `Approve with quantity ${editQty}` : "Approve"}
       </button>
 
       <hr className="divider" />
@@ -112,7 +112,7 @@ export default function ApprovalPage({ item, onDone, onBack }: Props) {
       <input id="reason" value={rejectReason} onChange={(e) => setRejectReason(e.target.value)}
              placeholder="Why is this request being rejected?" />
       <button className="btn btn-danger" onClick={handleReject} disabled={busy}>
-        {busy ? "Processing…" : "✗ Reject"}
+        {busy ? "Processing…" : "Reject"}
       </button>
 
       {error && <p className="error-msg" style={{ marginTop: 12 }}>{error}</p>}

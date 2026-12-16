@@ -29,7 +29,8 @@ LOCAL_TEST_DB = "postgresql://averon:averon@localhost:5433/averon_test"
 
 # Tables the app writes to. Emptied by reset_db (seed tables are re-seeded).
 APP_TABLES = (
-    "purchase_orders, audit_logs, workflow_runs, evaluation_runs, knowledge_documents, users"
+    "purchase_orders, audit_logs, workflow_runs, evaluation_runs, knowledge_documents, users, "
+    "demo_sessions"
 )
 CHECKPOINT_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes")
 

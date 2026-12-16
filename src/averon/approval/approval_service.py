@@ -15,6 +15,7 @@ from psycopg import AsyncCursor
 from psycopg.types.json import Jsonb
 
 from averon.config import get_settings
+from averon.db import demo
 from averon.db.audit import write_audit
 from averon.db.pool import get_connection
 
@@ -36,6 +37,10 @@ class NotAwaitingApprovalError(Exception):
 
 class NotAuthorizedError(Exception):
     """Raised when this reviewer is not allowed to decide this request."""
+
+
+class UnknownDemoWorkflow(Exception):
+    """Missing or out-of-scope demo request."""
 
 
 class ApprovalService:
@@ -90,26 +95,42 @@ class ApprovalService:
         or the reviewer is the person who submitted the request). Nothing is written
         in either case.
         """
+        sid = reviewer.get("demo_session_id")
         async with get_connection() as conn, conn.transaction(), conn.cursor() as cur:
+            if sid:
+                await demo.lock_admission(cur)
+                await demo.check_actor(cur, sid, reviewer["id"], reviewer["generation"])
             await cur.execute(
                 """
-                SELECT a.status, a.required_role, w.user_id
-                FROM approval_requests a
-                JOIN workflow_runs w ON w.id = a.workflow_id
-                WHERE a.workflow_id = %s
-                FOR UPDATE OF a
+                SELECT w.user_id, w.status FROM workflow_runs w
+                WHERE w.id=%s AND w.demo_session_id IS NOT DISTINCT FROM %s::uuid
+                FOR UPDATE OF w
                 """,
-                (workflow_id,),
+                (workflow_id, sid),
+            )
+            run = await cur.fetchone()
+            if not run and sid:
+                raise UnknownDemoWorkflow
+            if not run or run[1] != "AWAITING_APPROVAL":
+                raise NotAwaitingApprovalError("Workflow is not awaiting approval")
+            await cur.execute(
+                """SELECT status, required_role FROM approval_requests
+                   WHERE workflow_id=%s FOR UPDATE""", (workflow_id,),
             )
             row = await cur.fetchone()
             if row is None or row[0] != "PENDING":
                 raise NotAwaitingApprovalError(f"Workflow {workflow_id} is not awaiting approval")
 
-            required_role, requester_id = row[1], row[2]
+            required_role, requester_id = row[1], run[0]
             if reviewer["role"] not in ALLOWED_REVIEWERS[required_role]:
                 raise NotAuthorizedError(f"This request needs {required_role} approval.")
             if requester_id is not None and str(requester_id) == reviewer["id"]:
                 raise NotAuthorizedError("You cannot decide a request you submitted yourself.")
+
+            if sid and decision["decision"] == "EDITED":
+                await demo.admit(cur, sid, edit_workflow=workflow_id)
+            elif sid and decision["decision"] == "APPROVED":
+                await demo.check_execution_slot(cur, sid)
 
             await cur.execute(
                 """
@@ -132,9 +153,11 @@ class ApprovalService:
             )
             await write_audit(
                 cur, workflow_id, "REVIEWER", "APPROVAL_DECIDED",
-                {"decision": decision["decision"], "reviewer_note": decision.get("reviewer_note"),
+                {"decision": decision["decision"],
+                 **({} if sid else {"reviewer_note": decision.get("reviewer_note"),
+                                    "reviewer_email": reviewer["email"]}),
                  "edited_args": decision.get("edited_args") or {},
-                 "reviewer_email": reviewer["email"], "reviewer_role": reviewer["role"]},
+                 "reviewer_role": reviewer["role"]},
                 actor_id=reviewer["id"],
             )
 
@@ -176,9 +199,10 @@ class ApprovalService:
                 WHERE a.status = 'PENDING' AND w.status = 'AWAITING_APPROVAL'
                   AND a.required_role = ANY(%s)
                   AND w.user_id IS DISTINCT FROM %s::uuid
+                  AND w.demo_session_id IS NOT DISTINCT FROM %s::uuid
                 ORDER BY a.created_at, a.id
                 """,
-                (roles, reviewer["id"]),
+                (roles, reviewer["id"], reviewer.get("demo_session_id")),
             )
             rows = await cur.fetchall()
         return [

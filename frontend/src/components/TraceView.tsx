@@ -24,9 +24,9 @@ export default function TraceView({ trace, timeline = true }: { trace: Trace; ti
           <tbody>
             {trace.steps.map((step) => (
               <tr key={step.step_id}>
-                <td>{step.tool_name.replace(/_/g, " ")}</td>
-                <td>{step.status}</td>
-                <td>{step.error ?? describe(step.result)}</td>
+                <td data-label="Step">{step.tool_name.replace(/_/g, " ")}</td>
+                <td data-label="Result">{step.status}</td>
+                <td data-label="Details">{step.error ?? describe(step.result)}</td>
               </tr>
             ))}
           </tbody>
@@ -36,7 +36,7 @@ export default function TraceView({ trace, timeline = true }: { trace: Trace; ti
       {timeline && (
         <>
           <h3 className="section-title" style={{ marginTop: 20 }}>Timeline</h3>
-          <table className="table">
+          <table className="table events">
             <tbody>
               {trace.events.map((event, i) => (
                 <tr key={i}>

@@ -1,39 +1,53 @@
-import { listDocuments } from "../api/client";
+import { useState } from "react";
+import { listDocuments, type PolicyDocument } from "../api/client";
+import { Icon } from "../components/Icon";
+import { Detail, Dialog, Empty, Filters, PageHead, Tip } from "../components/Workspace";
 import { Notice, useLoad } from "../components/ui";
+
+const active = (d: PolicyDocument) => d.status === "ACTIVE";
+const Status = ({ doc }: { doc: PolicyDocument }) =>
+  <span className={`state ${active(doc) ? "" : "pending"}`}>{active(doc) ? "Active" : "Superseded"}</span>;
 
 /** The policy documents the agent retrieves from (metadata only). */
 export default function PoliciesPage() {
   const { data, loading, error, reload } = useLoad(listDocuments, []);
-  const documents = data ?? [];
+  const [filter, setFilter] = useState("all");
+  const [open, setOpen] = useState<PolicyDocument | null>(null);
+  const documents = (data ?? []).filter(d => filter === "all" || active(d));
 
-  return (
-    <div className="card">
-      <h2>Policies</h2>
-      <Notice loading={loading} error={error} onRetry={reload}
-              empty={documents.length === 0 && "No policy documents have been ingested."} />
+  return <>
+    <PageHead head="Policies">
+      Document versions the agent retrieves from. A decision cites the passages it matched.
+    </PageHead>
+    <Filters options={[["all", "All versions"], ["active", "Active only"]]} value={filter} onChange={setFilter} />
+    <Notice loading={loading} error={error} onRetry={reload} />
+    {!loading && !error && documents.length === 0 &&
+      <Empty title="No policy documents">No policy documents have been ingested.</Empty>}
+    {documents.length > 0 && (
+      <div className="list">
+        {documents.map(d => (
+          <button className="entry docrow" key={`${d.doc_key}-${d.version}`} onClick={() => setOpen(d)}>
+            <span className="tile"><Icon name="policy" size={19} /></span>
+            <span className="item">
+              <strong>{d.title}</strong>
+              <span>{d.version} · Effective {d.effective_date ?? "date not recorded"}</span>
+            </span>
+            <Status doc={d} />
+            <Icon name="next" size={16} />
+          </button>
+        ))}
+      </div>
+    )}
+    <Tip>The catalog shows document details only. A cited passage is evidence for a request, and may cover more than the automated rules enforce.</Tip>
 
-      {!loading && !error && documents.length > 0 && (
-        <table className="table">
-          <thead>
-            <tr><th>Document</th><th>Type</th><th>Version</th><th>Status</th><th>Effective</th></tr>
-          </thead>
-          <tbody>
-            {documents.map((d) => (
-              <tr key={`${d.doc_key}-${d.version}`}>
-                <td>{d.title}</td>
-                <td>{d.doc_type.replace(/_/g, " ")}</td>
-                <td>{d.version}</td>
-                <td>
-                  <span className={`chip ${d.status === "ACTIVE" ? "chip-approved" : "chip-rejected"}`}>
-                    {d.status}
-                  </span>
-                </td>
-                <td>{d.effective_date ?? "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </div>
-  );
+    {open && <Dialog title={open.title.endsWith(open.version) ? open.title : `${open.title} ${open.version}`} close={() => setOpen(null)}>
+      <Detail label="Status"><Status doc={open} /></Detail>
+      <Detail label="Effective">{open.effective_date ?? "Not recorded"}</Detail>
+      <Detail label="Category">{open.doc_type.replace(/_/g, " ").toLowerCase()}</Detail>
+      <Detail label="Indexed passages">{open.chunks}</Detail>
+      <p>{active(open)
+        ? "The agent searches this document and cites matching passages in a decision."
+        : "A newer version replaces this document. Its thresholds should not decide a purchase."}</p>
+    </Dialog>}
+  </>;
 }

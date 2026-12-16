@@ -12,6 +12,7 @@ Usage:
 
 from functools import lru_cache
 
+from pydantic import NonNegativeInt, PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -113,6 +114,21 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     max_workflows_per_hour: int = 5
     max_workflows_per_day: int = 20
+
+    # The public bootstrap also requires explicit provider ceilings. All demo actors
+    # in a session share the same allowances, independent of staff API-key quotas.
+    demo_enabled: bool = False
+    demo_session_minutes: PositiveInt = 60
+    demo_sessions_per_source_hour: PositiveInt = 10
+    demo_sessions_per_hour: PositiveInt = 60
+    demo_max_stored_sessions: PositiveInt = 1000
+    demo_max_runs: NonNegativeInt = 5
+    demo_max_edits: NonNegativeInt = 2
+    demo_max_concurrent: PositiveInt = 2
+    demo_provider_calls_per_hour: NonNegativeInt = 0
+    demo_provider_calls_per_day: NonNegativeInt = 0
+    demo_provider_tokens_per_day: NonNegativeInt = 0
+    demo_max_output_tokens: PositiveInt = 1536
 
     # -------------------------------------------------------------------------
     # Agent Safety Limits

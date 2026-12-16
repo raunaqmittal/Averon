@@ -1,10 +1,73 @@
 # Averon — Implementation Progress
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-17
 
 ---
 
-## Current State — Hardening Roadmap (Steps 0–15 of 17 complete)
+## Evaluator experience — Phase 1, isolated workflows (2026-12-17)
+
+The [evaluator plan](evaluator_ux_review.md) now has a local backend for Direction C. The public demo defaults to disabled. The deployed frontend, Neon and Git remotes are unchanged.
+
+### API contract for Phase 2
+
+| Operation | Behavior |
+|---|---|
+| `POST /demo/sessions` | Public, no input required. Returns 201 with a short-lived bearer token, Requester identity, expiry and remaining runs and edits. Makes no AI calls. Returns 503 when disabled and 429 at issuance or storage limits. |
+| `GET /api/v1/me` | Returns the current identity, role, allowed actions and available roles. Demo identities also receive expiry and usage. Staff keep their existing key and have no demo roles. |
+| `POST /api/v1/demo/role` | Accepts only a role from `REQUESTER`, `MANAGER` or `FINANCE`. Returns a new bearer for a separate identity in the same session. The previous token immediately stops working. |
+| `DELETE /api/v1/demo/session` | Returns 204 and revokes access across the session. Expired, revoked and superseded credentials return 401. |
+
+Only the demo Requester submits. Existing reviewer permissions and self-approval checks still apply. The same session owns its requests, inbox, decisions, traces, statistics and six private budget balances. A restart recovers scope from the stored workflow. Synthetic orders use a `DEMO-` prefix. The transaction writes the order, reservation and audit together. A missing private balance cannot charge staff funds.
+
+### Configuration and limits
+
+- Apply [migration 005](../src/averon/db/migrations/005_demo_sessions.sql) before running this backend against an existing database. It was exercised locally only. Demo balances come from the original seed values. No shared budget reset is needed.
+- Bootstrap requires `DEMO_ENABLED=true` and positive `DEMO_PROVIDER_CALLS_PER_HOUR`, `DEMO_PROVIDER_CALLS_PER_DAY` and `DEMO_PROVIDER_TOKENS_PER_DAY`. The provider ceilings default to zero.
+- [Defaults](../src/averon/config.py) give each session 60 minutes, five runs, two edit rechecks and one active execution. Two demo executions can run across the deployment. Issuance is limited to 10 per source and 60 total per hour, with 1,000 retained sessions.
+- A repeated submission key returns the existing workflow without consuming quota. Edit admission checks capacity before committing the decision. Provider attempts are charged before dispatch, including retries, schema re-asks, fallbacks and embedding batches. Model usage is reconciled when reported. Embeddings and unknown usage keep conservative estimates. A run can still encounter a cap during execution. The default per-workflow limit is 25,000 tokens and the demo output cap is 1,536 per call.
+- Demo tracing is disabled. The append-only audit omits raw submissions, free-text reviewer notes and failure text for demos. Expiry stops access. It leaves stored workflow and checkpoint data in place, and expired sessions count toward the storage ceiling.
+
+### Local verification and next steps
+
+- **485 tests passed** with 15 dependency warnings. Ruff passed across source, tests, evaluations and scripts. Mypy passed across 62 source files.
+- The [14 demo tests](../tests/workflow/test_demo.py) exercised the real API, PostgreSQL 16 with pgvector and LangGraph checkpoints with simulated AI, embeddings and FX. Coverage includes two isolated sessions plus staff, rotation races, expiry, quota exhaustion, duplicate submissions and decisions, recovery, concurrent reservations and rollback. Six more auth cases exercise invalid credentials and deactivated accounts.
+- Applied migration 005 twice over populated schema 004 in a temporary local schema. Staff ownership, key hash, order, reservation and audit entry were unchanged.
+- Phase 2 (tab-scoped access, the editor and role-aware navigation) is recorded below. Quantity preview belongs to Phase 3. Before public access, confirm live provider limits, trusted proxy handling for source limits and retention for expired data. No live model test or remote migration was performed.
+
+---
+
+## Evaluator experience — Phase 2, link to first request (2026-12-17)
+
+The frontend now follows Direction C of the [approved mockup](averon-mockups/averon.html) and uses the Phase 1 API. Nothing was pushed or deployed, and Neon was not touched.
+
+### What changed
+
+- **Entry without a key.** The link opens the editable purchase request. No call is made except `/ready` until the visitor acts. The first submit or navigation starts a private demo session. Staff sign-in is in the footer and the role menu.
+- **Shell.** Header navigation, a menu dialog below 1020px, the Guide me switch, the role switcher, the usage chip, the three-step progress path and the footer notice. Each view has a URL (`#/requests/<id>`), so reload and Back work.
+- **Submit page.** Editable examples, Start blank, a replace-draft confirmation, the estimate slip and the optional guide. The draft and the pending Idempotency-Key are kept in `sessionStorage`.
+- **List pages.** Requests, approval inbox, policies and statistics use the mockup's rows, filters, empty states and status badges. A demo requester who opens the inbox or statistics is offered the Manager and Finance roles on that page. Policies open a details dialog.
+- **Recovery.** A wake-up notice while the backend starts, Reconnect when it cannot be reached, "No new runs left" at the session allowance, and a countdown on 429.
+- **Backend, one line.** CORS now exposes `Retry-After`. Without it the deployed frontend (a different origin) could not read the wait time.
+- No new dependency. The request detail, review and decision packet screens still use the earlier layout inside the new shell. They belong to Phases 3 and 4.
+
+### Local verification
+
+- Chrome, driven by a script, at 1366 × 840, 768 × 1024 and 390 × 844, against the real local API (auth, demo sessions, Postgres, checkpoints, tools) with the LLM, embeddings and FX faked and the network guard on.
+- Full journey passed at all three sizes: open with no key, edit the draft, browse and return, reload, submit, manager review as a demo role, approve, automatic approval of a second request, end the demo. No page was wider than its viewport.
+- Also passed: submit while the backend is down and again after it returns, Reconnect with the draft kept, run allowance used up, session limit with countdown, staff sign-in with a wrong and a valid key, reload as staff, sign out.
+- Screenshots were compared with the mockup. The home page and dialogs match it at all three sizes. List pages match its layout; their text and filters follow what the API returns.
+- 485 backend tests, `ruff`, `mypy`, 25 Vitest tests, `tsc` and the production build pass.
+
+### Limits
+
+- No real model call was made and the deployed stack is unchanged. Deploy the backend (with migration 005) before the frontend: the new frontend needs `/api/v1/me`.
+- `localhost` resolves to IPv6 first on this machine, so a test Postgres published only on `127.0.0.1` needs `TEST_DATABASE_URL` with `127.0.0.1`.
+- Request rows show the vendor name, because the list API has no item description yet (planned for Phase 3).
+- A direct link to a page in a fresh tab shows the submit page until a session starts.
+
+---
+
+## Earlier hardening roadmap and deployment history
 
 The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap is fixing this, one step at a time, with tests against a real Postgres.
 

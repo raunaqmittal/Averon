@@ -1,63 +1,64 @@
 import { getStats } from "../api/client";
-import { Notice, useLoad } from "../components/ui";
+import { Detail, Empty, PageHead } from "../components/Workspace";
+import { Notice, statusLabel, tiers, useLoad } from "../components/ui";
 
-function Counts({ title, counts }: { title: string; counts: Record<string, number> }) {
+function Bars({ title, counts, total, label }: {
+  title: string; counts: Record<string, number>; total: number; label: (key: string) => string;
+}) {
   return (
-    <div>
-      <h3 className="section-title">{title}</h3>
-      <table className="table">
-        <tbody>
-          {Object.entries(counts).map(([name, count]) => (
-            <tr key={name}><td>{name.replace(/_/g, " ")}</td><td>{count}</td></tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <section>
+      <div className="bar"><h2>{title}</h2></div>
+      {Object.entries(counts).map(([key, count]) => (
+        <div className="statrow" key={key}>
+          <span>{label(key)}</span>
+          <div><i style={{ width: `${(count / total) * 100}%` }} /></div>
+          <strong>{count}</strong>
+        </div>
+      ))}
+    </section>
   );
 }
 
-/** A measurement, or "not measured" — a missing value is never shown as zero. */
-function Measure(props: { label: string; value: string | null; runs: number }) {
-  return (
-    <div className="tile">
-      <div className="tile-label">{props.label}</div>
-      <div className="tile-value">{props.value ?? "Not measured"}</div>
-      <div className="tile-label">from {props.runs} run{props.runs === 1 ? "" : "s"}</div>
-    </div>
-  );
+/** A measurement, or "Not measured": a missing value is never shown as zero. */
+function measure(value: string | null, runs: number) {
+  return value === null ? "Not measured" : `${value} · ${runs} ${runs === 1 ? "run" : "runs"}`;
 }
 
 /** Reviewers only. */
 export default function StatsPage() {
   const { data: stats, loading, error, reload } = useLoad(getStats, []);
 
-  return (
-    <div className="card">
-      <h2>Statistics</h2>
-      <Notice loading={loading} error={error} onRetry={reload}
-              empty={stats?.total_runs === 0 && "No requests have been submitted yet."} />
+  return <>
+    <PageHead head="Statistics">
+      Counts and averages for the requests in this workspace. These are not benchmark results.
+    </PageHead>
+    <Notice loading={loading} error={error} onRetry={reload} />
+    {stats?.total_runs === 0 &&
+      <Empty title="No requests yet">Submit a purchase to see workflow statistics.</Empty>}
 
-      {!loading && !error && stats && stats.total_runs > 0 && (
-        <>
-          <div className="tiles">
-            <div className="tile">
-              <div className="tile-label">Requests</div>
-              <div className="tile-value">{stats.total_runs}</div>
-            </div>
-            <Measure label="Average ERS" runs={stats.ers.runs_measured}
-                     value={stats.ers.average === null ? null : `${Math.round(stats.ers.average * 100)}%`} />
-            <Measure label="Average time" runs={stats.latency_ms.runs_measured}
-                     value={stats.latency_ms.average === null ? null
-                            : `${(stats.latency_ms.average / 1000).toFixed(1)} s`} />
-            <Measure label="Tokens used" runs={stats.tokens.runs_measured}
-                     value={stats.tokens.total === null ? null : stats.tokens.total.toLocaleString()} />
-          </div>
-          <div className="row" style={{ alignItems: "flex-start", marginTop: 20 }}>
-            <Counts title="By status" counts={stats.by_status} />
-            <Counts title="By risk tier" counts={stats.by_risk_tier} />
-          </div>
-        </>
-      )}
-    </div>
-  );
+    {!loading && !error && stats && stats.total_runs > 0 && (
+      <div className="statgrid">
+        <div>
+          <Bars title="Requests by status" counts={stats.by_status} total={stats.total_runs} label={statusLabel} />
+          <Bars title="Risk tier" counts={stats.by_risk_tier} total={stats.total_runs}
+                label={key => tiers[key] ?? "Unclassified"} />
+        </div>
+        <aside>
+          <div className="bar"><h2>Workflow measures</h2></div>
+          <Detail label="Requests">{stats.total_runs}</Detail>
+          <Detail label="Mean execution score">
+            {measure(stats.ers.average === null ? null : stats.ers.average.toFixed(2), stats.ers.runs_measured)}
+          </Detail>
+          <Detail label="Mean elapsed time">
+            {measure(stats.latency_ms.average === null ? null : `${(stats.latency_ms.average / 1000).toFixed(1)} s`,
+                     stats.latency_ms.runs_measured)}
+          </Detail>
+          <Detail label="Model tokens">
+            {measure(stats.tokens.total === null ? null : stats.tokens.total.toLocaleString(), stats.tokens.runs_measured)}
+          </Detail>
+          <p>Elapsed time includes waiting for a reviewer. Token counts leave out the verification call. Execution scores describe workflow checks. They do not predict approval or measure AI accuracy.</p>
+        </aside>
+      </div>
+    )}
+  </>;
 }

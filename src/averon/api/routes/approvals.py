@@ -21,6 +21,7 @@ from averon.approval.approval_service import (
     ApprovalService,
     NotAuthorizedError,
     NotAwaitingApprovalError,
+    UnknownDemoWorkflow,
 )
 from averon.orchestration.graph import validate_decision
 from averon.orchestration.runner import apply_decision
@@ -56,6 +57,8 @@ async def _decide(graph, workflow_id: uuid.UUID, decision: dict, user: User) -> 
 
     try:
         result = await apply_decision(graph, str(workflow_id), decision, asdict(user))
+    except UnknownDemoWorkflow as exc:
+        raise HTTPException(status_code=404, detail="Workflow not found.") from exc
     except NotAwaitingApprovalError as exc:
         raise HTTPException(status_code=409, detail="Workflow is not awaiting approval.") from exc
     except NotAuthorizedError as exc:

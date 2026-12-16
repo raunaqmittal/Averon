@@ -53,6 +53,7 @@ async def test_cors_allows_only_the_configured_origin_and_never_credentials(monk
         allowed = await cors_headers(frontend)
         assert allowed["access-control-allow-origin"] == frontend
         assert "access-control-allow-credentials" not in allowed
+        assert allowed["access-control-expose-headers"] == "Retry-After"   # 429 countdown in the UI
         assert "access-control-allow-origin" not in await cors_headers(stranger)
 
         monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "")          # nothing configured → nobody

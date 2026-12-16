@@ -22,6 +22,7 @@ from google import genai  # google-genai SDK (replaces deprecated google-generat
 from google.genai import types as genai_types
 
 from averon.config import get_settings
+from averon.db import demo
 
 EMBEDDING_DIM = 768
 # Gemini free tier allows up to 100 texts per batch call
@@ -83,15 +84,22 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
     async def _embed_batch(self, texts: list[str], task_type: str) -> list[list[float]]:
         """Call Gemini embedding API for one batch. Runs in thread pool."""
         loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(None, self._sync_embed, texts, task_type)
+        limited = bool(demo.current_demo_run.get())
+        if limited:
+            await demo.reserve_attempt(sum(len(t.encode()) + 128 for t in texts))
+        return await loop.run_in_executor(None, self._sync_embed, texts, task_type, limited)
 
-    def _sync_embed(self, texts: list[str], task_type: str) -> list[list[float]]:
+    def _sync_embed(self, texts: list[str], task_type: str,
+                    limited: bool = False) -> list[list[float]]:
         """Synchronous Gemini API call (google-genai SDK is sync for embeddings)."""
         result = self._client.models.embed_content(
             model=self._model,
             contents=texts,
             config=genai_types.EmbedContentConfig(
-                task_type=task_type, output_dimensionality=EMBEDDING_DIM
+                task_type=task_type, output_dimensionality=EMBEDDING_DIM,
+                http_options=genai_types.HttpOptions(
+                    retry_options=genai_types.HttpRetryOptions(attempts=1)
+                ) if limited else None,
             ),
         )
         # result.embeddings is a list of ContentEmbedding objects

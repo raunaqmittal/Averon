@@ -10,8 +10,8 @@ GET   /api/v1/workflows/{id}/trace    Tool steps + audit timeline (redacted)
 
 Status and results are read from the workflow_runs table (durable), not from memory.
 
-All routes need a valid API key. A REQUESTER sees only their own workflows;
-reviewers (MANAGER / FINANCE / ADMIN) see all of them.
+All routes require authentication. A REQUESTER sees only their own workflows.
+Reviewers see all workflows within their workspace.
 """
 
 import uuid
@@ -35,7 +35,7 @@ router = APIRouter(
 
 async def _visible_run(workflow_id: uuid.UUID, user: User) -> dict:
     """Load a run the user may see. Unknown and not-yours both give 404 (no id probing)."""
-    run = await store.get_run(str(workflow_id))
+    run = await store.get_run(str(workflow_id), user.demo_session_id)
     if run is None or (user.role not in REVIEWER_ROLES and run["user_id"] != user.id):
         raise HTTPException(status_code=404, detail="Workflow not found.")
     return run
@@ -45,7 +45,6 @@ async def _visible_run(workflow_id: uuid.UUID, user: User) -> dict:
 async def submit_workflow(
     request: WorkflowRequest,
     background_tasks: BackgroundTasks,
-    settings: AppSettings,
     graph: Graph,
     user: CurrentUser,
     idempotency_key: Annotated[str | None, Header(max_length=200)] = None,
@@ -57,21 +56,18 @@ async def submit_workflow(
     Send an Idempotency-Key header to make retries safe: a repeated key returns the
     original workflow instead of starting a second one. Keys are per user.
     """
-    # Rate limit per user — protects the shared free-tier LLM quota
-    last_hour, last_day = await store.count_recent_runs(user.id)
-    if last_hour >= settings.max_workflows_per_hour or last_day >= settings.max_workflows_per_day:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Rate limit reached ({settings.max_workflows_per_hour} requests per hour, "
-                   f"{settings.max_workflows_per_day} per day). Try again later.",
-        )
+    if user.demo_session_id and user.role != "REQUESTER":
+        raise HTTPException(403, "Switch to Requester to submit a demo purchase.")
 
     workflow_id = str(uuid.uuid4())
     key = f"{user.id}:{idempotency_key}" if idempotency_key else workflow_id
 
     # The workflow_runs row is written BEFORE the graph starts: tool records,
     # approval requests and purchase orders all reference it.
-    owner_id = await store.create_run(workflow_id, request.request_text, key, user_id=user.id)
+    owner_id = await store.create_run(
+        workflow_id, request.request_text, key, user_id=user.id,
+        demo_session_id=user.demo_session_id, generation=user.generation,
+    )
     if owner_id != workflow_id:
         return {
             "workflow_id": owner_id,
@@ -102,13 +98,13 @@ async def list_workflows(
 ) -> dict:
     """One page of workflows, newest first. A REQUESTER gets only their own."""
     owner = None if user.role in REVIEWER_ROLES else user.id
-    return await store.list_runs(owner, status, limit, offset)
+    return await store.list_runs(owner, status, limit, offset, user.demo_session_id)
 
 
 @router.get("/stats")
 async def workflow_stats(user: Reviewer) -> dict:
     """Counts by status and tier, average ERS and latency, total tokens. Reviewers only."""
-    return await store.get_stats()
+    return await store.get_stats(user.demo_session_id)
 
 
 @router.get("/{workflow_id}/trace")

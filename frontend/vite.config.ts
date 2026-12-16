@@ -13,6 +13,7 @@ export default defineConfig({
       },
       // The health checks live outside /api. Without these, /ready is answered by
       // Vite itself and the app thinks a stopped backend is ready.
+      "/demo": { target: "http://localhost:8000", changeOrigin: true },
       "/ready": { target: "http://localhost:8000", changeOrigin: true },
       "/health": { target: "http://localhost:8000", changeOrigin: true },
     },
