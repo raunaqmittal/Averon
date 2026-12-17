@@ -272,6 +272,7 @@ async def test_provider_attempts_and_tokens(enabled, anon_client, monkeypatch, c
             await embed.embed(["another"])
     assert call.await_count == 2
     assert call.await_args.kwargs["num_retries"] == 0
+    assert call.await_args.kwargs["max_tokens"] == enabled.demo_max_output_tokens
     charges = rows(clean_db, "SELECT tokens FROM demo_provider_usage ORDER BY id")
     assert len(charges) == 3 and charges[1]["tokens"] == 30
     enabled.demo_provider_calls_per_hour = 4
@@ -281,6 +282,30 @@ async def test_provider_attempts_and_tokens(enabled, anon_client, monkeypatch, c
             await embed.embed(["another"])
     assert len(rows(clean_db, "SELECT * FROM demo_provider_usage")) == 3
     await embed.embed(["staff"])
+
+
+async def test_guard_model_gets_an_output_limit_it_accepts(enabled, anon_client, monkeypatch):
+    """The guard model refuses max_tokens above 512. A refused call means "not screened",
+    which silently sent every small demo purchase to a manager."""
+    from unittest.mock import AsyncMock
+
+    from averon.api.routes import workflows
+    from averon.llm import gateway
+    from averon.orchestration.runner import execution_scope
+    from averon.planner.extractor import screen_for_injection
+    from tests.unit.test_gateway import _make_response
+
+    async def stay_running(*args):
+        pass
+
+    monkeypatch.setattr(workflows, "run_workflow", stay_running)
+    wf = (await submit(anon_client, await new(anon_client))).json()["workflow_id"]
+    call = AsyncMock(return_value=_make_response("0.0004"))
+    monkeypatch.setattr(gateway, "acompletion", call)
+    async with execution_scope(wf):
+        verdict, _ = await screen_for_injection(gateway.LLMGateway(), enabled, "Order 4 mice")
+    assert verdict == "CLEAN"
+    assert call.await_args.kwargs["max_tokens"] <= 512
 
 
 async def test_bootstrap_needs_provider_caps_and_retained_sessions_count(

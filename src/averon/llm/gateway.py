@@ -72,6 +72,8 @@ _TRANSIENT_ERRORS = (RateLimitError, ServiceUnavailableError, APIConnectionError
 _BACKOFF = [1, 2, 4]
 # Seconds to wait for one LLM call before treating it as a transient failure
 _TIMEOUT_S = 30
+# The guard answers with one word or score, and refuses a limit above its own 512 tokens
+_GUARD_MAX_OUTPUT = 64
 
 
 class GatewayError(Exception):
@@ -208,6 +210,8 @@ class LLMGateway:
             # Bound completion size and charge a conservative UTF-8 input estimate.
             # Retry/fallback decisions stay in this gateway, never inside the SDK.
             output = get_settings().demo_max_output_tokens
+            if model == self._settings.llm_tier_guard:
+                output = min(output, _GUARD_MAX_OUTPUT)
             kwargs.update(max_tokens=output, num_retries=0)
             reserve = len(json.dumps(messages, ensure_ascii=False).encode()) + 128 + output
 
