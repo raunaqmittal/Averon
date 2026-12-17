@@ -51,3 +51,31 @@ test("the logo opens About, without a session and as a reviewer", async ({ page 
   await page.reload();
   await title(page, "About Averon");
 });
+
+test("the account menu starts a fresh demo at the editor", async ({ page }) => {
+  await skipWelcome({ page });
+  await page.goto("/");
+  await submit(page, MONITORS);
+  await button(page, "Review as Manager").click();
+  await title(page, "Review the purchase");
+  const first = await page.evaluate(() => sessionStorage.getItem("averon_api_key"));
+
+  const menu = page.getByRole("dialog");
+  await page.locator(".role").click();
+  await expect(menu.locator(".dlgbtn")).toHaveText(["Switch role", "Demo mode controls"]);
+  await menu.getByRole("button", { name: "Switch role" }).click();
+  await menu.getByRole("button", { name: "Back" }).click();
+  await menu.getByRole("button", { name: "Demo mode controls" }).click();
+  await menu.getByRole("button", { name: "End demo" }).click();
+  await menu.getByRole("button", { name: "Back" }).click();        // from the confirmation
+  await menu.getByRole("button", { name: "Start new demo" }).click();
+  await menu.getByRole("button", { name: "Start new demo" }).click();   // confirm
+
+  await expect(page.locator("#draft")).toBeVisible();
+  await expect(page.locator(".usage")).toContainText("5 runs left");
+  await expect(page.locator(".role")).toContainText("Requester");
+  expect(await page.evaluate(() => sessionStorage.getItem("averon_api_key"))).not.toBe(first);
+  await page.goto("/#/requests");
+  await expect(page.locator(".entry")).toHaveCount(0);
+  await expect(page.locator(".emptybox")).toBeVisible();
+});

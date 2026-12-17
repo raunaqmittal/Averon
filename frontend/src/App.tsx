@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getDirectory, submitWorkflow, type DemoRole, type Directory } from "./api/client";
+import { endDemo, getDirectory, startDemo, submitWorkflow, type DemoRole, type Directory } from "./api/client";
 import { Icon, Mark } from "./components/Icon";
 import { Banner, Choice, Detail, Dialog, Empty, PageHead, Progress, Shell } from "./components/Workspace";
 import AboutPage from "./pages/AboutPage";
@@ -19,7 +19,7 @@ const destinations = {
   policies: "Policies", stats: "Statistics", about: "About",
 };
 type Page = keyof typeof destinations;
-type Panel = "menu" | "roles" | "session" | "login" | "exit";
+type Panel = "menu" | "account" | "roles" | "session" | "login" | "exit" | "restart";
 const roleNames = { REQUESTER: "Requester", MANAGER: "Manager", FINANCE: "Finance" };
 
 function route() {
@@ -81,6 +81,7 @@ export default function App() {
   }
 
   const close = () => setPanel(null);
+  const toAccount = () => setPanel("account");
 
   function navigate(next: Page) {
     close();
@@ -97,6 +98,25 @@ export default function App() {
       else if (!actor.can_review && restricted) go(id ? "requests" : "new", id);
       else if (actor.can_review && active === "new") go("inbox");
     }, role);
+  }
+
+  function clearDraft() {
+    sessionStorage.removeItem(draftKey(staffId));
+    setCleared(cleared + 1);
+  }
+
+  /** A fresh demo, opened at the editor. An existing one is ended first. */
+  function startNew() {
+    close();
+    session.run("Starting demo…", async () => {
+      if (user) {
+        await endDemo();
+        session.setUser(null);
+        clearDraft();
+        session.setUser(await startDemo());
+      }
+      go("new");
+    });
   }
 
   function submit(text: string, department: string) {
@@ -162,7 +182,7 @@ export default function App() {
               <button className="guide" aria-pressed={guide} aria-label="Guide me" onClick={toggleGuide}>
                 <Icon name="guide" size={17} /><span>Guide me</span><i />
               </button>
-              <button className="role" onClick={() => setPanel(demo ? "roles" : "session")}
+              <button className="role" onClick={() => setPanel(demo ? "account" : "session")}
                       disabled={restoring || !!busy} aria-haspopup="dialog">
                 <span className="avatar"><Icon name="user" size={15} /></span>
                 {user?.label ?? (restoring ? "Connecting" : "Requester")}<Icon name="down" size={14} />
@@ -230,7 +250,7 @@ export default function App() {
           <div>
             {!user && !restoring && <button className="link" onClick={() => setPanel("login")} disabled={!!busy}>Staff sign in</button>}
             <button className="link" onClick={() => setPanel("session")} disabled={!!busy || restoring}>
-              {demo ? "Demo controls" : "Staff account"}<Icon name="next" size={14} />
+              {demo ? "Demo mode controls" : "Staff account"}<Icon name="next" size={14} />
             </button>
           </div>
         </footer>
@@ -238,17 +258,20 @@ export default function App() {
 
       {panel === "menu" && <Dialog title="Averon" close={close}>
         {pages.map(next => navButton(next, true))}
-        <Choice onClick={() => setPanel("session")}>{demo ? "Demo controls" : "Staff account"}</Choice>
+        <Choice onClick={() => setPanel("session")}>{demo ? "Demo mode controls" : "Staff account"}</Choice>
       </Dialog>}
-      {panel === "roles" && <Dialog title="Switch demo role" close={close}>
-        <p>Each role has its own permissions in this private demo. Switching roles never decides a request.</p>
-        {(user?.roles ?? Object.keys(roleNames) as DemoRole[]).map(role => <Choice key={role} disabled={role === user?.role} onClick={() => select(role)}>
-            {roleNames[role]}{role === user?.role ? " · Current" : ""}
-          </Choice>)}
-        <Choice onClick={() => setPanel("session")}>Demo controls</Choice>
+      {panel === "account" && <Dialog title="Your demo" close={close}>
+        <Choice onClick={() => setPanel("roles")}>Switch role</Choice>
+        <Choice onClick={() => setPanel("session")}>Demo mode controls</Choice>
         {!user && <Choice onClick={() => setPanel("login")}>Staff sign in</Choice>}
       </Dialog>}
-      {panel === "session" && <Dialog title={demo ? "Private demo" : "Staff account"} close={close}>
+      {panel === "roles" && <Dialog title="Switch role" close={close} back={toAccount}>
+        <p>Each role has its own permissions in this private demo. Switching roles never decides a request.</p>
+        {(user?.roles ?? Object.keys(roleNames) as DemoRole[]).map(role => <Choice key={role} disabled={role === (user?.role ?? "REQUESTER")} onClick={() => select(role)}>
+            {roleNames[role]}{role === (user?.role ?? "REQUESTER") ? " · Current" : ""}
+          </Choice>)}
+      </Dialog>}
+      {panel === "session" && <Dialog title={demo ? "Demo mode controls" : "Staff account"} close={close} back={demo ? toAccount : undefined}>
         <p>{demo ? "Use synthetic data only. AI providers process submitted requests. Ending access leaves recorded activity on the server." : "Your API key is held in this tab."}</p>
         {user && <Detail label="Current role">{user.label}</Detail>}
         {user?.is_demo && <>
@@ -256,28 +279,26 @@ export default function App() {
           <Detail label="Edit rechecks remaining">{user.edits_remaining}</Detail>
           <Detail label="Session expires">{new Date(user.expires_at!).toLocaleTimeString()}</Detail>
           <p>Shared AI limits can also affect availability.</p>
-          <Choice onClick={() => setPanel("roles")}>Switch demo role</Choice>
         </>}
-        {!user && <>
-          <Choice onClick={() => { close(); session.run("Starting demo…", async () => {}); }}>Start private demo</Choice>
-          <Choice onClick={() => setPanel("login")}>Staff sign in</Choice>
-        </>}
+        {demo && <Choice onClick={() => user ? setPanel("restart") : startNew()}>Start new demo</Choice>}
         {user && <Choice onClick={() => setPanel("exit")}>{demo ? "End demo" : "Sign out"}</Choice>}
       </Dialog>}
-      {panel === "exit" && <Dialog title={demo ? "End this demo?" : "Sign out?"} close={close}>
+      {(panel === "exit" || panel === "restart") && <Dialog close={close} back={() => setPanel("session")}
+          title={panel === "restart" ? "Start a new demo?" : demo ? "End this demo?" : "Sign out?"}>
         <p>This clears your draft and access in this tab. {demo && "You won’t be able to reopen this session."}</p>
         <div className="actions">
           <button className="quiet" onClick={close}>Cancel</button>
-          <button className="primary" onClick={async () => {
-            close();
-            if (await session.signOut()) {
-              sessionStorage.removeItem(draftKey(staffId));
-              setCleared(cleared + 1);
-            }
-          }}>{demo ? "End demo" : "Sign out"}</button>
+          {panel === "restart" ? <button className="primary" onClick={startNew}>Start new demo</button>
+            : <button className="primary" onClick={async () => {
+                close();
+                if (await session.signOut()) {
+                  clearDraft();
+                  if (demo) setWelcome(true); // the next visitor starts from the beginning
+                }
+              }}>{demo ? "End demo" : "Sign out"}</button>}
         </div>
       </Dialog>}
-      {panel === "login" && <Dialog title="Staff sign in" close={close}>
+      {panel === "login" && <Dialog title="Staff sign in" close={close} back={toAccount}>
         <SignInPage onSignedIn={actor => {
           session.setUser(actor);
           session.setMessage("");

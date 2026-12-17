@@ -6,7 +6,7 @@ The Averon web app: React 18, TypeScript and Vite, with plain CSS. It has no rou
 
 | Screen | What it does |
 |---|---|
-| Welcome | Five full-screen slides, shown once per browser tab and not after a refresh |
+| Welcome | Five full-screen slides, shown once per browser tab and after ending a demo, not after a refresh |
 | New request | Editable purchase request with examples and an optional guide. No sign-in. |
 | Requests | The visitor's requests, with status filters |
 | Request page | One page from the first check to the outcome: live steps, review, decision, and an evidence panel (checks, verification, sources, timeline) |
@@ -38,7 +38,7 @@ npm run build      # type check and production build into dist/
 
 ```bash
 npm test           # 31 unit tests: API client and display helpers
-npm run test:e2e   # 27 browser tests: 18 desktop, 9 phone
+npm run test:e2e   # 29 browser tests: 19 desktop, 10 phone
 ```
 
 The browser tests run the real app with faked AI. They need an installed Chrome and the local test database (see the [main README](../README.md)).

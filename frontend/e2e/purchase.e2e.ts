@@ -52,6 +52,7 @@ test("a Manager cannot decide Finance work, and a rejection needs a reason", asy
   await submit(page, SEATS);
   await title(page, "Finance review needed");
   await page.locator(".role").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Switch role" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Manager" }).click();
   await expect(page.locator(".role")).toContainText("Manager");
   await title(page, "Finance review needed");

@@ -89,7 +89,7 @@ This prints a **scripted simulation** for use when there is no internet. Its sco
 | Orders wrongly created or withheld | 0 of 35 | Before and after the fixes |
 | Benchmark, offline | 33 of 35 | AI answers are scripted, so it tests the code only |
 | Claims confirmed by the second AI | 119 of 128 | Most of the other 9 look correct on reading, so the checker is strict |
-| Automated tests | 510 backend, 31 frontend, 27 browser | AI services are faked |
+| Automated tests | 510 backend, 31 frontend, 29 browser | AI services are faked |
 
 **Verification ablation (offline).** Three faults were planted in real workflows:
 

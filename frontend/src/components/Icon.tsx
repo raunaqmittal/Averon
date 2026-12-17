@@ -4,6 +4,7 @@ const paths = {
   check: "m5 12 4 4L19 6",
   right: "M4 12h15m-6-6 6 6-6 6",
   next: "m9 6 6 6-6 6",
+  back: "M20 12H5m6-6-6 6 6 6",
   down: "m6 9 6 6 6-6",
   monitor: "M4 4h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M8 21h8m-4-3v3",
   mouse: "M5 9a7 7 0 1 1 14 0v6a7 7 0 1 1-14 0zM12 6v3",

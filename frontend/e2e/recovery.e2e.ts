@@ -68,15 +68,17 @@ test("a rejection reason is never reused as an approval note", async ({ page }) 
   await expect(page.locator("#reviewer")).toHaveValue("");
 });
 
-test("ending the demo clears the draft and the access", async ({ page }) => {
+test("ending the demo clears the draft and the access, and shows the welcome again", async ({ page }) => {
   await page.goto("/");
   await submit(page, MONITORS);
   await button(page, "New request").click();
   await page.locator("#draft").fill("Something private I typed here.");
-  await page.locator("footer").getByRole("button", { name: "Demo controls" }).click();
+  await page.locator("footer").getByRole("button", { name: "Demo mode controls" }).click();
   await button(page, "End demo").click();
   await page.getByRole("dialog").getByRole("button", { name: "End demo" }).click();
-  await expect(page.locator("#draft")).not.toHaveValue(/private/);
+  await title(page, "Welcome to Averon");
+  for (let i = 0; i < 5; i++) await button(page, "Next").click();
+  await expect(page.locator("#draft")).toHaveValue(/^Buy 3 monitors/);
   expect(await page.evaluate(() => sessionStorage.getItem("averon_api_key"))).toBeNull();
 });
 

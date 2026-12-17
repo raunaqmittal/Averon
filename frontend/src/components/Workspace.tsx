@@ -1,8 +1,8 @@
 import { createContext, Fragment, useContext, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
 
-export function Dialog({ title, close, children, drawer }: {
-  title: string; close: () => void; children: ReactNode; drawer?: boolean;
+export function Dialog({ title, close, back, children, drawer }: {
+  title: string; close: () => void; back?: () => void; children: ReactNode; drawer?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   // Layout effect: it closes while the dialog is still on the page, so focus returns to
@@ -20,6 +20,7 @@ export function Dialog({ title, close, children, drawer }: {
         if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) close();
       }}>
       <div className="bar">
+        {back && <button className="back" aria-label="Back" onClick={back}><Icon name="back" size={19} /></button>}
         <h2 id="dialog-title">{title}</h2>
         <button aria-label="Close" onClick={close}><Icon name="close" size={19} /></button>
       </div>

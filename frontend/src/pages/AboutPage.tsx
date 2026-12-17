@@ -39,7 +39,7 @@ export const topics: Topic[] = [
     title: "Limits of free hosting",
     text: "Averon uses real AI models on free plans, so a few things are limited here.",
     points: [
-      ["About 50 purchases a day", "All visitors share this allowance."],
+      ["About 25 purchases a day", "All visitors share this allowance."],
       ["A slow first start", "The server sleeps when idle and can take a minute or two to wake."],
       ["When the allowance runs out", "New purchases fail until it recovers. Averon never invents an answer."],
       ["What keeps working", "You can still open this session’s requests, the policies and the statistics."],

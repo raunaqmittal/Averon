@@ -155,6 +155,8 @@ dialog::backdrop { background: #09282760; }
 dialog h2 { font-size: 19px; }
 dialog p { margin: 16px 0; }
 dialog .bar button { padding: 6px; color: var(--sub); }
+dialog .bar .back { margin-left: -6px; }
+dialog .bar .back + h2 { flex: 1; }
 dialog .dlgbtn {
   display: flex;
   border-top: 1px solid var(--line);
