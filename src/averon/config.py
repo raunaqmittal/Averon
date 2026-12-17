@@ -119,7 +119,7 @@ class Settings(BaseSettings):
     # in a session share the same allowances, independent of staff API-key quotas.
     demo_enabled: bool = False
     demo_session_minutes: PositiveInt = 60
-    demo_sessions_per_source_hour: PositiveInt = 10
+    demo_sessions_per_source_hour: PositiveInt = 30
     demo_sessions_per_hour: PositiveInt = 60
     demo_max_stored_sessions: PositiveInt = 1000
     demo_max_runs: NonNegativeInt = 5

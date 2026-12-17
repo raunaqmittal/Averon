@@ -177,6 +177,16 @@ export async function endDemo() {
   clearKey();
 }
 
+/** Replace the demo with a fresh one. If none can be started, the current one is kept. */
+export async function restartDemo() {
+  const old = getKey();
+  const user = await startDemo();
+  sessionStorage.removeItem(PENDING);
+  // If this fails, the old demo simply expires
+  await send("/api/v1/demo/session", { method: "DELETE", key: old }).catch(() => {});
+  return user;
+}
+
 // ---------------------------------------------------------------------------
 // Health
 // ---------------------------------------------------------------------------

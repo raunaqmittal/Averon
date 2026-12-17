@@ -82,6 +82,20 @@ test("ending the demo clears the draft and the access, and shows the welcome aga
   expect(await page.evaluate(() => sessionStorage.getItem("averon_api_key"))).toBeNull();
 });
 
+test("a new demo that cannot start leaves the current one in place", async ({ page }) => {
+  await page.goto("/");
+  await submit(page, MONITORS);
+  await title(page, "Manager review needed");
+  await page.route("**/demo/sessions", r => r.fulfill({
+    status: 429, contentType: "application/json", body: '{"message":"Demo session creation limit reached."}' }));
+  await page.locator("footer").getByRole("button", { name: "Demo mode controls" }).click();
+  await button(page, "Start new demo").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Start new demo" }).click();
+  await expect(page.getByText("Demo session creation limit reached.")).toBeVisible();
+  await page.reload();
+  await title(page, "Manager review needed");
+});
+
 test("a link to an inner page offers a session, and a private request stays private", async ({ page }) => {
   await page.goto("/#/policies");
   await button(page, "Start private demo").click();

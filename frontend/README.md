@@ -38,7 +38,7 @@ npm run build      # type check and production build into dist/
 
 ```bash
 npm test           # 31 unit tests: API client and display helpers
-npm run test:e2e   # 29 browser tests: 19 desktop, 10 phone
+npm run test:e2e   # 30 browser tests: 20 desktop, 10 phone
 ```
 
 The browser tests run the real app with faked AI. They need an installed Chrome and the local test database (see the [main README](../README.md)).

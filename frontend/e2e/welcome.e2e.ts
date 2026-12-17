@@ -75,6 +75,8 @@ test("the account menu starts a fresh demo at the editor", async ({ page }) => {
   await expect(page.locator(".usage")).toContainText("5 runs left");
   await expect(page.locator(".role")).toContainText("Requester");
   expect(await page.evaluate(() => sessionStorage.getItem("averon_api_key"))).not.toBe(first);
+  const old = await page.request.get("http://127.0.0.1:8011/api/v1/me", { headers: { Authorization: `Bearer ${first}` } });
+  expect(old.status()).toBe(401);
   await page.goto("/#/requests");
   await expect(page.locator(".entry")).toHaveCount(0);
   await expect(page.locator(".emptybox")).toBeVisible();

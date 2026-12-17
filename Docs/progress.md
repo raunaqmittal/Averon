@@ -23,7 +23,7 @@ Only the demo Requester submits. Existing reviewer permissions and self-approval
 
 - Apply [migration 005](../src/averon/db/migrations/005_demo_sessions.sql) before running this backend against an existing database. It was exercised locally only. Demo balances come from the original seed values. No shared budget reset is needed.
 - Bootstrap requires `DEMO_ENABLED=true` and positive `DEMO_PROVIDER_CALLS_PER_HOUR`, `DEMO_PROVIDER_CALLS_PER_DAY` and `DEMO_PROVIDER_TOKENS_PER_DAY`. The provider ceilings default to zero.
-- [Defaults](../src/averon/config.py) give each session 60 minutes, five runs, two edit rechecks and one active execution. Two demo executions can run across the deployment. Issuance is limited to 10 per source and 60 total per hour, with 1,000 retained sessions.
+- [Defaults](../src/averon/config.py) give each session 60 minutes, five runs, two edit rechecks and one active execution. Two demo executions can run across the deployment. Issuance is limited to 30 per source and 60 total per hour (raised from 10, because visitors behind the hosting proxy may share one address), with 1,000 retained sessions.
 - A repeated submission key returns the existing workflow without consuming quota. Edit admission checks capacity before committing the decision. Provider attempts are charged before dispatch, including retries, schema re-asks, fallbacks and embedding batches. Model usage is reconciled when reported. Embeddings and unknown usage keep conservative estimates. A run can still encounter a cap during execution. The default per-workflow limit is 25,000 tokens and the demo output cap is 1,536 per call.
 - Demo tracing is disabled. The append-only audit omits raw submissions, free-text reviewer notes and failure text for demos. Expiry stops access. It leaves stored workflow and checkpoint data in place, and expired sessions count toward the storage ceiling.
 
@@ -197,7 +197,7 @@ Across all current results, 119 of 128 claims were confirmed. The two new unconf
 
 ### Welcome screens and About page (2026-12-17)
 
-Added on request after the feature freeze. The site opens with five welcome slides, once per browser tab and again after a demo is ended. An About page with the same text is in the menu for every role, and the Averon logo opens it. The text lives in one list in `AboutPage.tsx`. The server wake-up starts behind the welcome. The account menu offers Switch role and Demo mode controls, which can start a new demo or end it. Eight browser tests were added (29 in total, all passing). Checked at 1366, 768, 390 and 360 px. Frontend only: no API or database change.
+Added on request after the feature freeze. The site opens with five welcome slides, once per browser tab and again after a demo is ended. An About page with the same text is in the menu for every role, and the Averon logo opens it. The text lives in one list in `AboutPage.tsx`. The server wake-up starts behind the welcome. The account menu offers Switch role and Demo mode controls, which can start a new demo or end it. A new demo is created before the old one is ended, so a refused start loses nothing. Nine browser tests were added (30 in total, all passing). Checked at 1366, 768, 390 and 360 px. No API or database change.
 
 ### Still to do
 

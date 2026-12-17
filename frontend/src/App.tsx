@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { endDemo, getDirectory, startDemo, submitWorkflow, type DemoRole, type Directory } from "./api/client";
+import { getDirectory, restartDemo, submitWorkflow, type DemoRole, type Directory } from "./api/client";
 import { Icon, Mark } from "./components/Icon";
 import { Banner, Choice, Detail, Dialog, Empty, PageHead, Progress, Shell } from "./components/Workspace";
 import AboutPage from "./pages/AboutPage";
@@ -105,15 +105,13 @@ export default function App() {
     setCleared(cleared + 1);
   }
 
-  /** A fresh demo, opened at the editor. An existing one is ended first. */
+  /** A fresh demo, opened at the editor. It replaces the current one. */
   function startNew() {
     close();
     session.run("Starting demo…", async () => {
       if (user) {
-        await endDemo();
-        session.setUser(null);
+        session.setUser(await restartDemo());
         clearDraft();
-        session.setUser(await startDemo());
       }
       go("new");
     });

@@ -44,7 +44,7 @@ A request with missing details is sent back with questions. A blacklisted suppli
 | Check | Result |
 |---|---|
 | Backend tests | 510 pass, against a real PostgreSQL with the AI services faked |
-| Frontend tests | 31 unit and 29 browser tests pass |
+| Frontend tests | 31 unit and 30 browser tests pass |
 | ProcureBench-35, real models, full run | **31 of 35** |
 | ProcureBench-35, real models, after fixes | **33 of 35** (8 cases rerun, 27 results kept) |
 | ProcureBench-35, offline (scripted AI) | 33 of 35 |
