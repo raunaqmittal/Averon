@@ -187,11 +187,11 @@ The last two fixes were made **after** the 31 of 35 run and have not been confir
 
 ### Policy text changed after the benchmark
 
-`hardware_cap_schedule.md` contained a "Demo Scenario Reference" section with the expected answer of the mice example. It was removed, so the 31 of 35 run used the old text. `scripts/ingest.py` now also deletes the chunks left over when a document gets shorter. Neon still holds the old text until that file is ingested again.
+`hardware_cap_schedule.md` contained a "Demo Scenario Reference" section with the expected answer of the mice example. It was removed, so the 31 of 35 run used the old text. `scripts/ingest.py` now also deletes the chunks left over when a document gets shorter. The file was ingested again on Neon the same day.
 
 ### Still to do
 
-Reload `hardware_cap_schedule.md` on Neon, manual test on the deployed site and a phone, a screen reader check, and a rerun of the benchmark cases touched by the last two fixes.
+Manual test on the deployed site and a phone, a screen reader check, and a rerun of the benchmark cases touched by the last two fixes.
 
 ---
 

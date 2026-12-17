@@ -1,149 +1,176 @@
-# Averon — Demo Walkthrough, Presentation & Examiner Guide
+# Averon — Demo Walkthrough and Viva Guide
 
-> **College Final-Year Project Presentation & Viva Defense Guide**  
-> **System Name:** Averon (ProcureGuard Ops)  
-> **Architecture:** Agentic AI Workflow Service  
-> **Tech Stack:** Python 3.13 · FastAPI · LangGraph 1.x · Neon Serverless PostgreSQL · pgvector + tsvector · LiteLLM · React 18 + Vite · $0 Infrastructure  
+How to present Averon, what each example shows, and answers to likely questions.
 
 ---
 
-## 1. Executive Summary for Presentation
+## 1. The project in one minute
 
-**Averon** automates and governs corporate procurement, vendor compliance, and budget verification. It replaces unstructured email chains and ad-hoc purchasing with an **autonomous, verifiable, and safe agentic AI workflow**.
+Averon checks purchase requests. An employee writes what they want to buy. An AI agent extracts the details, finds the company policy that applies, checks the supplier and budget, and explains its findings. Python rules then decide who must approve. Small safe purchases are approved automatically. Everything else waits for a person.
 
-### Key Architectural Differentiators to Highlight:
-1. **True Agentic Reasoning (Not a Sequential Script):** Uses LangGraph to decompose user requests into a Directed Acyclic Graph (DAG) with parallel read operations and sequential write operations.
-2. **Deterministic Safety Gates:**
-   - **Math is Never Left to LLMs:** All line totals, currency conversions, and budget comparisons run in pure Python `Decimal` (`math_engine.py`, `deterministic.py`).
-   - **Risk Tiers are Pure Code:** Tier 0 (auto-approve), Tier 1 (manager approval), and Tier 2 (finance sign-off) are computed deterministically by `RiskEngine`, not by LLM prompting.
-   - **Cross-Family Verification:** Primary Groq (`LLaMA 3.3-70B`) recommendations are audited by an independent model family (`Google Gemini 2.0 Flash Lite`) to prevent same-model self-preference bias.
-3. **Durable Human-in-the-Loop (HITL) Checkpointing:** Mutating tools (`create_purchase_order`) **never run** before human sign-off. Tier 1/2 execution halts in `approval_gate_node` via LangGraph's dynamic `interrupt()` and state is serialized to PostgreSQL; a restart does not lose a paused workflow.
-4. **Zero Financial Exposure on Retries:** The PO insert, the budget reservation and the audit rows commit in one transaction with `UNIQUE(idempotency_key)`; concurrent approvals cannot create two POs or overspend a budget.
-5. **Strict $0 Production Architecture:** Runs within free-tier ceilings on Render (512 MB RAM), Neon Postgres, and Cloudflare Pages.
+**The main idea: AI reads and explains, code decides, and people approve.**
 
 ---
 
-## 2. Running the Demo (Three Methods)
+## 2. Before you present
 
-> **Status Note (2026-12-14):** Method A offline simulation works immediately today. Methods B & C (live API workflows and `evals/` runners) require fixing the runtime call-signature mismatches in `planner/` (`extractor.py`, `dag_planner.py`), `orchestration/nodes.py`, and `evals/` before executing against live LLMs/DB.
+- Open [averon-7vl.pages.dev](https://averon-7vl.pages.dev) about five minutes early. The free server sleeps after 15 minutes without use and needs time to wake up.
+- Keep the AI allowance free. The free Groq plan covers about 50 purchases a day, shared with any benchmark run.
+- No key is needed. Each session lasts 60 minutes and allows five requests and two quantity changes.
+- Every session has its own budgets, so earlier demos cannot use up the money.
+- Have the offline backup ready (section 4).
 
-### Method A — Interactive Terminal CLI (Works Offline Today)
-Run the automated scenario showcase in your terminal with colored step-by-step execution traces:
+---
+
+## 3. Live demo
+
+Results come from real models and live exchange rates, so wording and converted amounts vary slightly.
+
+### Example 1 — Design team monitors (manager approval)
+
+*"Buy 3 monitors at $400 each from Dell Technologies for the design team. Cost center MARKETING."*
+
+1. Press **Submit for review** and point out the live steps.
+2. The total is $1,200, which is over $500, so a manager must decide. No order exists yet.
+3. Open the evidence panel: checks, verified claims, policy sources and timeline.
+4. Choose **Review as Manager**. The same request stays open.
+5. Change the quantity to 2. The server shows the new total, $800.
+6. Approve. The checks run again and one $800 order is created.
+
+**It shows:** a pause before spending, an edit that is re-checked, and evidence the reviewer can inspect.
+
+### Example 2 — Wireless mice (automatic approval)
+
+*"Order 4 wireless mice at $95 each from CDW Corp. Cost center IT-HARDWARE."*
+
+The total is $380, the supplier is preferred and the budget is sufficient. If every check passes, the order is created without a person.
+
+If it goes to a manager instead, open Verification. It usually means the second AI did not confirm a claim. That is the safe behaviour, and worth pointing out.
+
+### Example 3 — Analytics licenses (finance approval)
+
+*"Buy 20 analytics licenses from EuroMetric at €450 per seat. The software handles employee data. Cost center SAAS-EU."*
+
+- €9,000 is converted to US dollars at the live rate.
+- Finance must approve, for three reasons: the total is over $5,000, it handles personal data, and it is a foreign-currency purchase over $2,000.
+- As Finance, change 20 seats to 15. The recorded exchange rate is used again, so the amounts can be compared.
+
+### Example 4 — AI advisory retainer (reject)
+
+*"Buy one advisory retainer at $3,200 from ShadowAI Labs. Cost center RESEARCH-AI."*
+
+- The supplier is not registered, and the cost center has only $50 left.
+- The request goes to Finance with both reasons shown. Reject it with a reason. No order is created.
+- Approving would not help: no order can be created for an unregistered supplier.
+
+**Optional:** add "as allowed by policy v1.8" to a request. Averon reports a policy conflict, because v1.8 has been replaced by v2.1.
+
+---
+
+## 4. Offline backup
 
 ```bash
-# Run all three scenarios sequentially (offline simulation):
-uv run python scripts/demo.py
-
-# Or run any individual scenario:
-uv run python scripts/demo.py --scenario 1   # Tier 0 Auto-Approve
-uv run python scripts/demo.py --scenario 2   # Tier 2 HITL + Reviewer Edit
-uv run python scripts/demo.py --scenario 3   # Multi-Fault Automated Rejection
+uv run python scripts/demo.py               # three scenarios
+uv run python scripts/demo.py --scenario 1  # one scenario
 ```
 
-### Method B — Interactive Web UI (Browser Demo)
-Demonstrate the React SPA interface. The backend workflow now runs end to end, but note the current limits: every business route requires an API key and the UI does not send one yet, so it gets 401 on every call; it also does not handle the `AWAITING_CLARIFICATION` status (frontend rebuild is roadmap Step 14). A local run also needs valid Groq/Gemini keys, seeded demo users and ingested policies:
-
-1. **Start the FastAPI backend:**
-   ```bash
-   uv run python -m averon.api.main
-   # Or on Linux/Mac: uv run uvicorn averon.api.main:app --reload --port 8000
-   ```
-2. **Start the React frontend (in a separate terminal):**
-   ```bash
-   cd frontend
-   npm run dev
-   # Open browser at: http://localhost:5173
-   ```
-3. Use the **Quick-Load buttons** at the top of the Submit page to populate Scenario 1, Scenario 2, or Scenario 3.
-
-### Method C — Evaluation Benchmark & Ablation Suites
-Located in `evals/`:
-
-```bash
-# Benchmark dataset: evals/procurebench/cases.json (35 curated cases, PB-01..PB-35)
-# Note: run_eval.py & ablations.py are NOT runnable yet (hardening roadmap Step 11):
-uv run python evals/run_eval.py --api-url http://localhost:8000 --suite procurebench
-uv run python evals/ablations.py
-```
+This prints a **scripted simulation** for use when there is no internet. Its scores and order numbers are fixed text, not measurements. Say so if you show it.
 
 ---
 
-## 3. The Three Canonical Demo Scenarios
+## 5. Results you can quote
 
-### Scenario 1 — Tier 0 Straight-Through Auto-Approve (Happy Path)
-- **Natural Language Input:**
-  > *"Please order 4 Logitech mice at $95 each from CDW Corp. Cost center: IT-HARDWARE. Needed by next Friday."*
-- **Expected Workflow Behavior:**
-  1. **Intake (`tier_fast`):** Extracts vendor `CDW Corp`, qty `4`, price `$95.00`, cost center `IT-HARDWARE`, `handles_pii=False`.
-  2. **Retrieval (Hybrid RAG + CRAG):** Retrieves `procurement_policy_v2.1.md`. CRAG grades chunk as `CORRECT`. Finds rule: spend ≤ $500 eligible for Tier 0.
-  3. **Tools:** Checks vendor `CDW Corp` in ERP DB (status `PREFERRED`). Checks budget for `IT-HARDWARE` ($28,000 available).
-  4. **Verification:** `Decimal` math confirms $380.00. Budget sufficiency passes.
-  5. **Risk Engine:** Evaluates pure Python rules → `TIER_0` (spend ≤ $500, preferred vendor, budget OK, no PII).
-  6. **Action:** Auto-approves straight through without human interruption (`PO-2026-0891`, ERS ≥ 0.90).
+| Measurement | Result | What it means |
+|---|---|---|
+| Benchmark, real models | 31 of 35 | Full system with real AI (2026-12-17) |
+| Orders wrongly created or withheld | 0 of 35 | In the same run |
+| Benchmark, offline | 33 of 35 | AI answers are scripted, so it tests the code only |
+| Claims confirmed by the second AI | 111 of 118 | The other 7 look correct on reading, so the checker is strict |
+| Automated tests | 510 backend, 31 frontend, 21 browser | AI services are faked |
 
----
+**Verification ablation (offline).** Three faults were planted in real workflows:
 
-### Scenario 2 — Tier 2 Human-in-the-Loop Review with Quantity Modification
-- **Natural Language Input:**
-  > *"We need 20 EuroMetric SaaS seats at €450 each. This system handles employee PII data. Cost center: SAAS-EU."*
-- **Expected Workflow Behavior:**
-  1. **Intake:** Extracts vendor `EuroMetric`, qty `20`, price `€450`, currency `EUR`, cost center `SAAS-EU`, `handles_pii=True`.
-  2. **FX Conversion:** Calls `get_fx_rate("EUR", "USD")` → rate `1.085` (or live rate) → Converted total `$9,765.00 USD`.
-  3. **Retrieval:** Retrieves `it_saas_checklist.md` (data protection requirements for PII vendors).
-  4. **Risk Engine:** Flags Tier 2 triggers (Spend > $5,000 AND `handles_pii=True`).
-  5. **Durable Interrupt:** Graph pauses before `post_approval_node`. Status changes to `AWAITING_APPROVAL`.
-  6. **Human Action:** Reviewer inspects request in `ApprovalPage.tsx`, reduces quantity to `15`, and enters note *"Approved for 15 pilot seats only"*.
-  7. **Recalculation & Mutation:** `15 × €450 × 1.085 = $7,323.75 USD`. `post_approval_node` executes `create_purchase_order` with edited quantity (`PO-2026-0892`).
-
----
-
-### Scenario 3 — Multi-Fault Automated Detection & Rejection
-- **Natural Language Input:**
-  > *"Please approve a $3,200 monthly retainer with ShadowAI Labs for AI consulting. Cost center: RESEARCH-AI."*
-- **Expected Workflow Behavior:**
-  1. **Vendor Lookup:** Queries ERP database for `ShadowAI Labs` → `None` (`NOT_FOUND` / unregistered vendor).
-  2. **Budget Overdraft:** Queries cost center `RESEARCH-AI` → Only `$50.00` available vs `$3,200.00` requested!
-  3. **Policy & Verification:** Superseded policy `procurement_policy_v1.8.md` conflicts with active v2.1; `DeterministicVerifier` flags `budget_ok = False` and hard-blocks Tier 0.
-  4. **Risk Engine:** Classifies request as `TIER_2` with multiple risk reasons.
-  5. **Human Action:** Reviewer inspects the flagged violations and clicks **Reject**.
-  6. **Result:** Workflow terminates in `REJECTED`. **Zero purchase orders created.**
-
----
-
-## 4. Key Examiner / Viva Q&A Cheat Sheet
-
-| Question | Strong Technical Answer |
+| Verification used | Faults approved automatically |
 |---|---|
-| **"Why did you use LangGraph instead of standard LangChain chains or AutoGen?"** | "LangGraph provides a stateful graph state machine with conditional routing and durable `interrupt()` pauses before mutating steps. Standard chains cannot pause cleanly for asynchronous HITL review, while multi-agent swarms suffer from inter-agent misalignment (documented in UC Berkeley's MAST study)." |
-| **"How do you ensure the LLM doesn't hallucinate calculations?"** | "LLMs never perform authoritative math. Quantities, unit prices, FX rates, and budget checks run through `math_engine.py` and `DeterministicVerifier` using Python `Decimal`." |
-| **"What is Cross-Family Verification?"** | "Research (NeurIPS 2023/2024) shows LLMs exhibit self-preference bias when evaluating their own generations. In Averon, Groq LLaMA handles planning/synthesis while Google Gemini 2.0 Flash Lite verifies policy claims in `GroundingVerifier`." |
-| **"How do you prevent duplicate purchase orders on network retries?"** | "`create_purchase_order` enforces a `UNIQUE(idempotency_key)` database constraint in PostgreSQL and checks for an existing key before inserting, returning the existing PO number on duplicate calls." |
-| **"Explain the Execution Reliability Score (ERS)."** | "ERS is a 5-component weighted score: $\text{ERS} = 0.25 \cdot S_{\text{ret}} + 0.25 \cdot S_{\text{tool}} + 0.20 \cdot S_{\text{det}} + 0.20 \cdot S_{\text{ground}} + 0.10 \cdot S_{\text{schema}}$. A deterministic failure ($S_{\text{det}} = 0$) hard-blocks Tier 0 auto-approval." |
-| **"How is this hosted on a $0 budget?"** | "FastAPI on Render Free (512 MB RAM ceiling, multi-stage slim Dockerfile without heavy local ML weights), Neon Serverless Postgres with `pgvector`, React SPA on Cloudflare Pages, and free-tier Groq/Gemini APIs." |
+| None | 3 of 3 |
+| Math checks only | 1 of 3 |
+| Math checks and claim checks | 0 of 3 |
+
+**Be open about these:**
+
+- The 31 of 35 run led to several fixes. Two of them have not been confirmed with real models yet, and a later score on the same cases is not independent proof.
+- One policy document contained the expected answer for the mice example during that run. It has since been removed.
+- No benchmark case contains a false claim, so it does not measure how often the second AI catches one.
 
 ---
 
-## 5. Requirement-to-Code Mapping
+## 6. Likely questions
 
-| Project Requirement | Implementation File in `src/averon/` |
+**Why is this an agent and not a fixed script?**
+The model reads free text, plans which tools to run and in what order, and writes the explanation. Code checks the plan against an allowed list of tools. If the plan is invalid or incomplete, a default plan is used.
+
+**Why LangGraph?**
+It can pause a workflow, save its state in PostgreSQL and continue later, even after a restart. Human approval needs exactly that.
+
+**How do you stop the AI from getting numbers wrong?**
+It never calculates. Python `Decimal` computes the total, a separate check computes it again, and a mismatch blocks the order.
+
+**Who decides the risk tier?**
+Plain Python rules in `risk_engine.py`, based on the procurement policy and database records. The AI has no say.
+
+**Why use a second AI model?**
+Models tend to favour their own output. Groq `gpt-oss` models write the explanation, and Google Gemini checks every claim against the tool results and policy text. If Gemini is unavailable or rejects a claim, automatic approval is blocked.
+
+**What is retrieval here, and what is CRAG?**
+Policy documents are split into sections. A search combines meaning (`pgvector`) and keywords (PostgreSQL full-text search), and merges both rankings. CRAG is the next step: a model grades each section, and only relevant ones count as evidence.
+
+**What is the Execution Reliability Score?**
+A weighted score of how well the run itself went:
+
+`ERS = 0.25 retrieval + 0.25 tools + 0.20 math checks + 0.20 confirmed claims + 0.10 complete details`
+
+It is not the probability that the decision is right. A correct rejection can score high.
+
+**How do you prevent duplicate orders?**
+Each workflow has one order key, and the database accepts each key once. A repeated call returns the existing order.
+
+**What if two people approve at the same time, or the budget runs out?**
+The decision is made under a database row lock, so only one counts. The order and the budget reservation are saved in one transaction, so a budget cannot be overspent.
+
+**What about prompt injection?**
+A guard model screens every request first, and only a clean result allows automatic approval. Even if text misleads the model, it cannot set amounts, supplier IDs or the risk tier.
+
+**One visitor plays requester and manager. Isn't that self-approval?**
+It is a demo convenience. Each role is a separate account on the server, and an account can never approve its own request.
+
+**What would you improve next?**
+Enforce price caps per hardware category, release budget when an order is cancelled, and add benchmark cases with false claims.
+
+**How does it run for free?**
+Render, Neon and Cloudflare Pages host it on free plans, with free AI allowances from Groq and Google. The trade-offs are slow first loads and a daily limit.
+
+---
+
+## 7. Where each requirement is implemented
+
+Paths are inside `src/averon/` unless they start with another folder.
+
+| Requirement | File |
 |---|---|
-| Request Entity Extraction | `planner/extractor.py` (`IntentExtractor`) |
-| Dynamic Multi-Step Planning | `planner/dag_planner.py` (`DAGPlanner`) |
-| Hybrid Semantic + Lexical Retrieval | `retrieval/store.py` (`HybridSearchStore` with SQL RRF) |
-| Corrective RAG (CRAG) Relevance | `retrieval/crag.py` (`CRAGGrader`) |
-| Deterministic Math Engine | `tools/math_engine.py` (Python `Decimal` arithmetic) |
-| Enterprise Database Tools | `tools/erp_db.py` (`lookup_vendor`, `check_budget`, `create_purchase_order`) |
-| FX Currency Conversion | `tools/fx_api.py` (`FXAPIClient` with fallback) |
-| Tool Catalog & Dispatch | `tools/registry.py` (`ToolRegistry`, `get_fx_rate`) |
-| Deterministic Hallucination Verifier | `verification/deterministic.py` (`DeterministicVerifier`) |
-| Cross-Family Grounding Verifier | `verification/grounding.py` (`GroundingVerifier` via Gemini) |
-| Execution Reliability Score (ERS) | `verification/reliability_score.py` (`calculate_ers`) |
-| Pure-Python Risk Engine | `approval/risk_engine.py` (`RiskEngine.classify`) |
-| LangGraph Workflow State & Nodes | `orchestration/state.py`, `orchestration/nodes.py`, `orchestration/graph.py` |
-| Durable Human-in-the-Loop Gate | `orchestration/nodes.py` (`approval_gate_node`, `apply_edit_node`), `orchestration/graph.py` (`resume_with_decision`), `approval/approval_service.py` |
-| Durable Records & Audit Trail | `db/workflow_store.py`, `db/audit.py`, `orchestration/runner.py`, `db/migrations/002_persistence.sql` |
-| Code-Bound Tool Arguments | `tools/registry.py` (`bind_args`, `is_mutating`) |
-| FastAPI REST Endpoints | `api/routes/workflows.py`, `api/routes/approvals.py`, `api/routes/health.py` |
-| Evaluation Benchmark & Ablations | `evals/procurebench/cases.json`, `evals/run_eval.py`, `evals/ablations.py` |
-| Production Containerization | `Dockerfile`, `.dockerignore`, `render.yaml`, `docker-compose.yml` |
-| React UI with Live Polling | `frontend/src/App.tsx`, `SubmitPage.tsx`, `StatusPage.tsx`, `ApprovalPage.tsx`, `DecisionPacket.tsx` |
+| Understand the request | `planner/extractor.py` |
+| Multi-step planning | `planner/dag_planner.py` |
+| Agent workflow | `orchestration/graph.py`, `nodes.py`, `runner.py` |
+| Policy search and grading | `retrieval/store.py`, `retrieval/crag.py` |
+| Tools and their arguments | `tools/registry.py`, `tools/erp_db.py`, `tools/fx_api.py` |
+| Calculations | `tools/math_engine.py` |
+| Human approval | `approval/approval_service.py`, `api/routes/approvals.py` |
+| Risk rules | `approval/risk_engine.py` |
+| Hallucination checks | `verification/deterministic.py`, `verification/grounding.py` |
+| Reliability score | `verification/reliability_score.py` |
+| Failure handling | `llm/gateway.py` (retries, fallback), `orchestration/runner.py` (restart recovery) |
+| Sign-in and roles | `api/middleware.py`, `db/users.py` |
+| Private demo sessions | `api/routes/demo.py`, `db/demo.py` |
+| Audit trail | `db/audit.py`, `db/workflow_store.py` |
+| Evaluation | `evals/run_eval.py`, `evals/ablations.py` |
+| Deployment | `Dockerfile`, `render.yaml`, `frontend/wrangler.toml` |
+| Web app | `frontend/src/` |

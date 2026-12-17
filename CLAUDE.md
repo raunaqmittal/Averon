@@ -8,7 +8,7 @@ Averon is an agentic AI workflow service for **Procurement, Vendor Approval, and
 - Human-in-the-loop approval (LangGraph dynamic `interrupt()` inside the side-effect-free `approval_gate_node` + PostgreSQL checkpointing)
 - Two-layer hallucination verification (deterministic Python `Decimal` math + cross-family Gemini judge)
 - Evaluation & tracing (ProcureBench-35 dataset + ablation scripts in `evals/`, optional LangSmith `@traceable`)
-- Production deployment blueprint ($0 target stack: Render Free + Neon Free + Cloudflare Pages)
+- Production deployment on a $0 stack (Render Free + Neon Free + Cloudflare Pages)
 
 ### Minimal Implementation Principle
 
@@ -39,15 +39,15 @@ Never trade essential security, validation, reliability or test coverage for few
 | Layer | Technology | Current Implementation Status |
 |---|---|---|
 | Language | Python 3.13.6 · uv 0.11.6 | Active (`src/averon/` src-layout) |
-| Backend | FastAPI + Uvicorn | Implemented (`health`, `workflows` incl. list / stats / trace, `approvals` incl. reviewer inbox, `documents` list). Status/results read from `workflow_runs`; the trace returns only allow-listed fields and never stored exception text |
+| Backend | FastAPI + Uvicorn | `health`, `demo` (public session, role switch), `workflows` (list, stats, status, trace, evidence), `approvals` (inbox, preview, approve, reject), `documents` (list, directory). Status/results read from `workflow_runs`; the trace returns only allow-listed fields and never stored exception text |
 | Agent Orchestration | LangGraph 1.x | Working end to end (`state.py`, `nodes.py`, `graph.py`, `runner.py`); Postgres checkpointer attached via `app.state.graph` |
 | Tracing & Observability | LangSmith | Wired in `src/averon/llm/gateway.py` via conditional `@traceable` (`LANGSMITH_TRACING=true`) |
 | LLM Routing | LiteLLM SDK | Implemented in `LLMGateway` (Groq primary/fallback, Gemini verifier, retry/backoff) |
-| Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | Migrations 001–004 applied to Neon (PostgreSQL 18, pgvector 0.8); vendors, budgets, demo users and 33 policy chunks loaded (2026-12-16) |
+| Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | Migrations 001–005; vendors, budgets, staff users and 6 policy documents loaded |
 | RAG | `pgvector` HNSW + `tsvector` GIN, SQL RRF, CRAG grading | Implemented in `src/averon/retrieval/` (`parser`, `chunker`, `embedder`, `store`, `crag`) |
-| Auth | Bearer API key per user | `current_user` / `reviewer` dependencies in `api/middleware.py` on every business route; keys SHA-256 hashed in `users`; roles REQUESTER / MANAGER / FINANCE / ADMIN; reviewer authority checked in `ApprovalService.decide()` |
-| Evaluation | ProcureBench-35 + ablations | `evals/run_eval.py` and `evals/ablations.py` run OFFLINE (scripted LLM, word-hash embeddings, network guard) and write `evals/reports/`. Offline score 32/35; no real-LLM or real-embedding measurement yet (Step 16) |
-| Frontend | React 18 + TypeScript + Vite 7 | `frontend/`: sign-in with an API key (kept in `sessionStorage`), submit, request list and detail with trace, reviewer inbox and decision page, statistics, policies. Plain CSS, state-based navigation (no router). 22 Vitest tests for the API client; never run against a live backend |
+| Auth | Bearer token | Staff: API key per user. Visitors: short-lived demo session token with private budgets (`db/demo.py`). Both SHA-256 hashed; roles REQUESTER / MANAGER / FINANCE / ADMIN; `current_user` / `reviewer` in `api/middleware.py` on every business route; reviewer authority checked in `ApprovalService.decide()` |
+| Evaluation | ProcureBench-35 + ablations | Offline (scripted LLM, network guard): 33/35. Real models (`run_eval.py --api-url`, 2026-12-17): 31/35. Reports go to `evals/reports/` (git-ignored) |
+| Frontend | React 18 + TypeScript + Vite 7 | `frontend/`: no sign-in needed for visitors, one page per request from checks to outcome, evidence panel, inbox, statistics, policies. Plain CSS, hash URLs (no router). 31 Vitest and 21 Playwright tests |
 | Packaging | `uv` + `pyproject.toml` | Active (`src` layout) |
 
 ## LLM Models (never hardcode — use `settings.llm_tier_*`)
@@ -67,7 +67,7 @@ src/averon/           ← Main Python package (src layout)
   api/                ← FastAPI layer (ONLY module that imports fastapi)
   schemas/            ← Pydantic v2 data contracts
   llm/                ← LiteLLM gateway (LangSmith @traceable) + prompt templates
-  db/                 ← psycopg3 pool, SQL migrations (001–004), workflow_store.py (durable run records), audit.py (append-only audit), users.py (API-key lookup)
+  db/                 ← psycopg3 pool, SQL migrations (001–005), workflow_store.py (durable run records), audit.py (append-only audit), users.py (API-key lookup), demo.py (demo sessions, quotas, private budgets), budgets.py
   retrieval/          ← RAG pipeline (parser, chunker, embedder, store, crag)
   tools/              ← External tool registry (registry + bind_args, erp_db, fx_api, math_engine, notifier [stub])
   planner/            ← Intent extraction + DAG planning
@@ -84,7 +84,7 @@ src/averon/           ← Main Python package (src layout)
 
 2. **No SQLAlchemy.** Use raw `psycopg3` with parameterized queries (`%s`). SQL migrations live in `src/averon/db/migrations/`.
 
-3. **Risk tier never decided by LLM.** `src/averon/approval/risk_engine.py` computes Tier 0/1/2 from verified DB data using pure Python rules. Procurement Policy v2.1 is authoritative: Tier 0 needs a `PREFERRED` vendor; an `APPROVED` vendor is at least Tier 1.
+3. **Risk tier never decided by LLM.** `src/averon/approval/risk_engine.py` computes Tier 0/1/2 from verified DB data using pure Python rules. Procurement Policy v2.1 is authoritative: Tier 0 needs a `PREFERRED` vendor; an `APPROVED` vendor is at least Tier 1; a foreign-currency purchase over $2,000 is Tier 2.
 
 4. **All arithmetic in Python `Decimal`.** LLMs cannot do math. Core precision arithmetic lives in `src/averon/tools/math_engine.py` and checks live in `src/averon/verification/deterministic.py`.
 
@@ -118,43 +118,23 @@ Employee submits a natural-language purchase request. The agent:
 10. Returns `ProcurementDecisionPacket` with citations, ERS score, full trace
 
 ## Three Demo Scenarios
-1. **Tier 0 Auto-Approve (Happy Path):** 4 Logitech mice at $95/ea from CDW Corp → auto-approved, PO-2026-0891, ERS ≥ 0.90
-2. **Tier 2 HITL + Edit:** 20 EuroMetric SaaS seats at €450 (PII flag) → pauses, Finance edits qty to 15, deterministic recalculation ($7,323.75), PO-2026-0892
-3. **Multi-Fault Rejection:** ShadowAI Labs retainer ($3,200), superseded policy claim (v1.8), unregistered vendor + tight budget ($50 avail) → Tier 2 pause, human rejects, zero PO created
+1. **Tier 0 Auto-Approve (Happy Path):** 4 Logitech mice at $95/ea from CDW Corp → auto-approved, one PO
+2. **Tier 2 HITL + Edit:** 20 EuroMetric SaaS seats at €450 (PII flag) → pauses, Finance edits qty to 15, deterministic recalculation at the recorded FX rate, one PO
+3. **Multi-Fault Rejection:** ShadowAI Labs retainer ($3,200), unregistered vendor + tight budget ($50 avail) → Tier 2 pause, human rejects, zero PO created
 
-## Implementation Status & Known Verification State
+## Status (2026-12-17)
 
-**Hardening roadmap Steps 0–15 of 17 complete (2026-12-15).** The original Phases 0–10 scaffold could not start or finish a workflow; the roadmap fixes that step by step with tests against a real Postgres. Full detail: `Docs/progress.md`.
+Features are complete and frozen: only tests, fixes and documentation from here. The app is deployed (`https://averon-7vl.pages.dev`, API `https://averon-api-dxgg.onrender.com`). History, evidence and open issues: `Docs/progress.md`.
 
-**Verified now** (local pgvector Postgres, LLM / embedding API / FX HTTP call faked): **465 backend tests pass** (154 unit, 28 integration, 172 workflow, 111 security) and 22 frontend tests; `ruff` clean; `mypy` 0 errors.
+**Verified locally** (pgvector Postgres; LLM, embeddings and FX faked): 510 backend, 31 Vitest and 21 Playwright tests; `ruff` clean; `mypy` 0 errors.
 
-| Roadmap step | What it delivered | Status |
-|---|---|---|
-| 0 | Real-Postgres test fixtures, `FakeGateway` | ✅ Done |
-| 1 | App starts; checkpointer attached (`app.state.graph`) | ✅ Done |
-| 2 | Extractor/planner call the gateway correctly; schema hint, one re-ask, timeout | ✅ Done |
-| 3 | Node wiring; `bind_args()` (LLM never supplies IDs, amounts, FX rates, keys); `Decimal` total with FX; default-plan fallback | ✅ Done |
-| 4 | `approval_gate_node` with `interrupt()`; Tier 0 → PO node; clarification exit | ✅ Done |
-| 5 | `workflow_runs`, `tool_invocations`, `approval_requests`, append-only `audit_logs`; row-locked approvals; atomic idempotent PO; startup recovery | ✅ Done |
-| 6 | Budget reservation inside the PO transaction; reviewer quantity edits re-run all checks; blacklisted vendors hard-blocked | ✅ Done |
-| 7 | API-key auth with roles on every business route; reviewer authority + identity on approvals; safe error bodies; credentials removed from script output | ✅ Done |
-| 8 | Independent deterministic total check; synthesis + cross-family grounding against tool results and policy text; fail-closed | ✅ Done |
-| 9 | Retrieval: any-word full-text leg, one batched CRAG call, pure-Python policy-conflict rule, citations in the packet, HNSW index (migration 004) | ✅ Done |
-| 10 | Vendor registry seeded from `preferred_vendors.csv`; budget guide ingested; per-user rate limit (429); prompt-injection screening | ✅ Done |
-| 11 | ProcureBench runner + retrieval/verification ablations runnable offline; Tier 0 restricted to `PREFERRED` vendors (policy v2.1); network guard shared with the evals | ✅ Done |
-| 12 | CI runs every suite against a Postgres service, lints `evals/` + `scripts/`, runs the offline ProcureBench gate and uploads its report. GitHub Actions run #16 on commit `1e344b3`: both jobs green, report artifact uploaded | ✅ Done |
-| 13 | Read endpoints for the UI: workflow list, stats, allow-listed trace (budget figures for reviewers only), reviewer inbox, document list | ✅ Done |
-| 14 | Frontend rebuild (all pages above, API-key sign-in, role-based navigation); reviewer inbox also returns item, quantity, unit price and currency | ✅ Done |
-| 15 | Docker/Render/env fixes (`$PORT`, pinned `uv`, no prepared statements through the pooler, CORS without credentials), model defaults updated (`gemini-3.5-flash-lite`, `gemini-embedding-001`), Docker build job in CI, local load and memory test (`scripts/load_test.py`) | ✅ Done |
-| 16–17 | Deployment, final docs | ⏳ Next |
-
-**Still true — do not assume otherwise:**
-- ProcureBench and the ablations have only run offline: extraction, grading, grounding verdicts and ERS inputs are scripted, so they say nothing about real LLM or embedding quality.
-- Retrieval quality with real embeddings and a real grader has only been seen on three scenarios, not measured on the benchmark. The guard model's reply was understood in the live run (a clean request reached Tier 0).
-- Neon is migrated (001–004), seeded and ingested, and the three demo scenarios passed against it with real Groq and Gemini calls from a local API (2026-12-16). Deployed the same day: backend on Render (`https://averon-api-dxgg.onrender.com`), frontend on Cloudflare Pages (`https://averon-7vl.pages.dev`); the three scenarios also passed on the deployed backend.
-- On any later embedding-model change the corpus must be cleared and re-ingested — old and new vectors must never be mixed (`Docs/deployment.md`).
-- The frontend has only been built and unit-tested (API client). It has never been clicked through against a running backend. Tooling: Vite 7.3 and Vitest 4.1, `npm audit` clean.
-- Tests must never reach any external service. `tests/conftest.py` installs the network guard from `evals/network_guard.py` (localhost only) that fails a test on any outside connection attempt, even a swallowed one; the offline eval scripts install the same guard. Fake the gateway (`FakeGateway`) instead. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows and on Linux (GitHub Actions run #16).
+**Keep in mind:**
+- Real-model score: 31/35. PB-29 and PB-34 are documented mismatches. PB-32 and PB-35 were fixed after that run and are not yet confirmed with real models. The prompts were tuned on these cases, so a later score is not independent.
+- The benchmark contains no false claims, so it does not show how often the verifier catches one.
+- Groq's free plan allows 100 requests a day for the fast model; a purchase uses 2. Benchmark runs and the live site share it.
+- When `EMBEDDING_MODEL` changes, clear the corpus and ingest again. Never mix old and new vectors (`Docs/deployment.md`).
+- Hardware category price caps are not enforced (a request has no item category).
+- Tests must never reach an external service. `evals/network_guard.py` fails a test on any outside connection, even a swallowed one. It does not cover subprocesses or native libraries.
 
 ## Common Commands
 ```bash
@@ -170,11 +150,12 @@ uv run uvicorn averon.api.main:app --reload --port 8000
 cd frontend
 npm install
 npm run dev
-npm test          # Vitest (API client)
+npm test          # Vitest
+npm run test:e2e  # Playwright: needs Chrome and the test database
 
 # Tests need a local pgvector Postgres on port 5433 (integration + workflow suites):
 #   PowerShell: $env:AVERON_DB_PORT = "5433"; docker compose up db -d
-uv run pytest tests/ -v          # all 465 tests
+uv run pytest tests/ -v          # all suites
 
 # Unit tests only (no database needed)
 uv run pytest tests/unit/ -v

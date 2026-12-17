@@ -1,55 +1,46 @@
 # Averon Frontend
 
-React 18 + TypeScript + Vite single-page app for the ProcureGuard Ops workflow, configured for Cloudflare Pages.
+The Averon web app: React 18, TypeScript and Vite, with plain CSS. It has no router or UI library. Live at [averon-7vl.pages.dev](https://averon-7vl.pages.dev).
 
-## Stack
-- React 18 (`^18.3.1`), React DOM (`^18.3.1`)
-- TypeScript (`^5.5.3`)
-- Vite 7.3.8 (build and dev server)
-- Vitest 4.1.12 (tests)
-- Plain CSS (`src/App.css`, `src/index.css`); state-based navigation, no router
-- One `fetch()` API client (`src/api/client.ts`)
+## Screens
 
-## Pages
+| Screen | What it does |
+|---|---|
+| New request | Editable purchase request with examples and an optional guide. Opens first, with no sign-in. |
+| Requests | The visitor's requests, with status filters |
+| Request page | One page from the first check to the outcome: live steps, review, decision, and an evidence panel (checks, verification, sources, timeline) |
+| Approval inbox | Requests the current role may decide |
+| Statistics | Counts by status and tier, average score and time |
+| Policies | The policy documents the agent uses |
+| Staff sign-in | For users with an API key |
 
-| Page | Who | What it does |
-|---|---|---|
-| Sign in | Everyone | Enter an API key; the app works out whether it belongs to a requester or a reviewer |
-| Submit | Everyone | Purchase request form with three demo scenarios |
-| Requests | Everyone | "My requests" for a requester, "All requests" for a reviewer; status filter and paging |
-| Request detail | Owner or reviewer | Status, decision packet, checks run by the system and the audit timeline |
-| Approval inbox | Reviewers | Requests this reviewer's role may decide |
-| Decision | Reviewers | Purchase details and checks, then approve, change the quantity, or reject |
-| Statistics | Reviewers | Counts by status and tier, average ERS and time, tokens |
-| Policies | Everyone | The policy documents the agent retrieves from |
+Every view has its own URL (`#/requests/<id>`), so reload and Back work. The server decides who may see and do what. The app only hides what a role cannot use.
 
-The backend enforces who may see and do what; the UI only hides what a role cannot use.
+## Sessions
 
-## API key and session
-- The key is sent as a `Bearer` header by `src/api/client.ts` and kept only in `sessionStorage`: it survives a page refresh and is removed on sign-out or when the tab closes.
-- A `401` removes the key and returns to the sign-in page. A `403` keeps the session.
-- A network or server error is shown as such and never treated as a bad key.
-- The key is never logged and is not part of the build.
+- The first submit or navigation starts a private demo session. A visitor can switch between Requester, Manager and Finance.
+- The session token or staff key is kept in `sessionStorage` only. It survives a reload and is gone when the tab closes.
+- The draft and the pending request key are kept too, so retrying after a lost connection does not create a second request.
 
 ## Development
 
+Needs Node 24 and the API on port 8000.
+
 ```bash
-cd frontend
 npm install
-npm run dev        # → http://localhost:5173 (proxies /api, /ready and /health to localhost:8000)
+npm run dev        # http://localhost:5173, sends /api to localhost:8000
+npm run build      # type check and production build into dist/
 ```
 
-## Tests and build
+## Tests
 
 ```bash
-cd frontend
-npm test           # Vitest: API client (auth, role detection, errors, idempotency)
-npm run build      # tsc && vite build → dist/
+npm test           # 31 unit tests: API client and display helpers
+npm run test:e2e   # 21 browser tests: 15 desktop, 6 phone
 ```
 
-GitHub Actions runs `npm ci`, `npm test` and `npm run build` on Node 24.
-
-The tests cover the API client only. The pages have not been run against a live backend.
+The browser tests run the real app with faked AI. They need an installed Chrome and the local test database (see the [main README](../README.md)).
 
 ## Deployment
-Configured in [`wrangler.toml`](wrangler.toml) and [`public/_redirects`](public/_redirects) for Cloudflare Pages — connect GitHub repo, set root directory `frontend`, build command `npm run build`, output directory `dist`, and add `VITE_API_URL` pointing to the Render API service.
+
+Cloudflare Pages builds this folder. The settings are in [the deployment guide](../Docs/deployment.md).
