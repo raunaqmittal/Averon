@@ -36,6 +36,16 @@ test("approval stays locked until the total is confirmed", async ({ page }) => {
   await expect(button(page, "Reject")).toBeEnabled();
 });
 
+test("a budget problem is not reported as a wrong AI explanation", async ({ page }) => {
+  await page.goto("/");
+  await review(page, "Buy one advisory retainer at $3,200 from ShadowAI Labs. Cost center RESEARCH-AI.", "Finance");
+  await expect(page.getByText("The supplier is not in the registry. Approval cannot")).toBeVisible();
+  await button(page, "Inspect evidence").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Verification" }).click();
+  await expect(page.getByText("Budget insufficient")).toBeVisible();
+  await expect(page.getByText("Part of the AI explanation is not confirmed")).toHaveCount(0);
+});
+
 test("a failed activity log does not hide the outcome", async ({ page }) => {
   await page.goto("/");
   await review(page, MONITORS, "Manager");

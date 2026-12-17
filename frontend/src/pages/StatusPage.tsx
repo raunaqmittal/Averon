@@ -342,7 +342,7 @@ export default function StatusPage(props: Props) {
       <ApprovalPage key={info!.approval!.revision} info={info!} trace={trace} editsLeft={props.editsLeft}
                     onDecide={decide} onStale={() => void refresh()} back={back} inspect={setTab}
                     unconfirmed={evidence?.verification?.unsupported_claims.length ?? 0}
-                    flagged={!!evidence?.verification?.flags.length}>
+                    flagged={evidence?.verification?.all_citations_valid === false}>
         {!trace && activity}
       </ApprovalPage>
     </div>}

@@ -155,19 +155,24 @@ Features are frozen. Only tests and fixes from here.
 | Very short or two-sentence claims | They were dropped or split before verification, so the evidence panel showed them as "Supported". | Claims are verified exactly as they are shown. |
 | Rejection reason reused as approval note | Text typed in one dialog appeared in the other. | Each dialog keeps its own text. |
 | Draft stayed on screen after "End demo" | Private text remained visible. | The editor is reset. |
+| A budget problem was shown as a wrong AI explanation | Reviewers were told that confirmed claims did not match the checks. Found in the real-model run. | The warning uses the claim result only. |
 | Keyboard focus lost after closing a dialog | Focus went to the start of the page. | Focus returns to the button that opened it. |
 
 ### Browser tests
 
-`cd frontend; npm run test:e2e` runs 20 Playwright tests (14 desktop, 6 phone) against the real app with faked AI ([evals/e2e_server.py](../evals/e2e_server.py)). They need the local test Postgres and an installed Chrome. CI has a `browser-tests` job for them; it has not run on GitHub yet. `@playwright/test` is a development-only dependency.
+`cd frontend; npm run test:e2e` runs 21 Playwright tests (15 desktop, 6 phone) against the real app with faked AI ([evals/e2e_server.py](../evals/e2e_server.py)). They need the local test Postgres and an installed Chrome. CI has a `browser-tests` job for them; it has not run on GitHub yet. `@playwright/test` is a development-only dependency.
 
 ### Accessibility (automated and keyboard)
 
 axe-core found no WCAG 2.2 A/AA violations on 15 screens and dialogs, each at 1366 px, 200% and 400% zoom, with no sideways scrolling. A purchase can be requested, reviewed and approved with the keyboard only. A screen reader has not been tried.
 
+### Real-model benchmark (first 5 of 35 cases, 2026-12-17)
+
+PB-01, 07, 08, 12 and 14 passed with real Groq and Gemini models, real embeddings and the live FX rate, against a local database. All 15 claims the models wrote were confirmed. 26 chat-model calls and about 29,000 tokens, roughly 10 seconds per case. `run_eval.py --api-url` now takes `--cases`, merges partial runs and keeps what the models extracted and claimed. Five cases are too few to state an accuracy.
+
 ### Still to do
 
-Manual test on the deployed site and a phone, a screen reader check, and ProcureBench with real models.
+Manual test on the deployed site and a phone, a screen reader check, and the other 30 ProcureBench cases with real models.
 
 ---
 

@@ -325,6 +325,7 @@ export interface Evidence {
     math_verified: boolean;
     budget_sufficient: boolean | null;
     schema_valid: boolean;
+    all_citations_valid: boolean; // every claim confirmed and none contradicts the checks
     total_claims: number;
     supported_claims: number;
     unsupported_claims: string[];

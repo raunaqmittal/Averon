@@ -5,6 +5,7 @@ API and compares the outcome with the case's expectations.
 
     uv run python evals/run_eval.py                 # OFFLINE (default)
     uv run python evals/run_eval.py --api-url URL   # a running server — real LLM calls
+    ... --api-url URL --cases PB-01,PB-08           # only these; merged into the last report
 
 OFFLINE runs the real app in-process against the local test Postgres, with the LLM,
 embeddings and FX call replaced (evals/offline.py) and the network guard installed.
@@ -12,8 +13,9 @@ It measures everything AFTER extraction: tools, arithmetic, risk rules, routing,
 creation and idempotency. It does NOT measure LLM extraction, planning, grading or
 grounding quality — those answers are scripted.
 
---api-url is a separate, explicit mode for a deployed server (roadmap Step 16). It
-needs EVAL_API_KEY and has not been exercised yet.
+--api-url is a separate, explicit mode for a running server. It needs EVAL_API_KEY (a staff
+requester on that server). Use a server on a local database: cases create real orders there.
+Each result keeps what the models extracted and claimed, so a failure can be explained.
 
 The runner never approves a paused workflow: a case that expects AWAITING_APPROVAL
 is scored as it stands at the pause.
@@ -107,7 +109,8 @@ async def submit_and_wait(client, text: str, department: str | None, key: str): 
     return workflow_id, status, resp.json() if resp.status_code == 200 else None
 
 
-async def run_suite(client, cases: list[dict], run_tag: str = "offline") -> list[dict]:  # noqa: ANN001
+async def run_suite(client, cases: list[dict], run_tag: str = "offline",  # noqa: ANN001
+                    details: bool = False) -> list[dict]:
     """Run the cases in order. A duplicate_of case reuses the original's Idempotency-Key."""
     results, workflow_ids = [], {}
     for case in cases:
@@ -118,7 +121,14 @@ async def run_suite(client, cases: list[dict], run_tag: str = "offline") -> list
         )
         workflow_ids[case["id"]] = workflow_id
         same = workflow_id == workflow_ids[original] if original else None
-        results.append(score(case, status, packet, same))
+        result = score(case, status, packet, same)
+        if details:
+            evidence = (await client.get(f"/api/v1/workflows/{workflow_id}/evidence")).json()
+            result["observed"] = {"summary": status.get("summary"),
+                                  "risk_reasons": status.get("risk_reasons"),
+                                  "claims": evidence.get("claims"),
+                                  "verification": evidence.get("verification")}
+        results.append(result)
     return results
 
 
@@ -140,12 +150,14 @@ def build_report(results: list[dict], mode: str, blocked_network_calls: list[str
         found = [r["checks"][name]["result"] for r in results if name in r["checks"]]
         return {"pass": found.count("PASS"), "fail": found.count("FAIL")}
 
+    real = mode == "remote"
     return {
         "suite": "ProcureBench-35",
         "mode": mode,
         "network_attempts_blocked": blocked_network_calls,
         "measured": {
-            "what": "Outcome of the real app, graph, tools, risk rules and SQL for each case, "
+            "what": "Outcome of each case with real models, embeddings and FX rate." if real else
+                    "Outcome of the real app, graph, tools, risk rules and SQL for each case, "
                     "given a scripted extraction. Not a measure of any LLM.",
             "cases": len(results),
             "passed": len(results) - len(failed),
@@ -155,8 +167,9 @@ def build_report(results: list[dict], mode: str, blocked_network_calls: list[str
             "po_created": tally("po_created"),
             "same_workflow_as_original": tally("same_workflow_as_original"),
         },
-        "wiring_only": {
-            "what": "ERS is computed by real code, but its retrieval and grounding inputs are "
+        "ers" if real else "wiring_only": {
+            "what": "Execution score of the cases that ended with a final packet." if real else
+                    "ERS is computed by real code, but its retrieval and grounding inputs are "
                     "scripted (every chunk CORRECT, every claim SUPPORTED). These numbers show "
                     "the score is wired up — they are not a reliability measurement.",
             "ers_checked": sum(1 for e in ers if e["result"] != "NOT_CHECKED"),
@@ -172,7 +185,7 @@ def build_report(results: list[dict], mode: str, blocked_network_calls: list[str
             {"id": r["id"], "metric": "ers", "reason": r["checks"]["ers"]["reason"]}
             for r in results if r["checks"]["ers"]["result"] == "NOT_CHECKED"
         ],
-        "not_measured": NOT_MEASURED,
+        "not_measured": [] if real else NOT_MEASURED,
         "cases": results,
     }
 
@@ -195,12 +208,20 @@ async def run_offline() -> dict:
     return build_report(results, "offline", blocked_network_calls)
 
 
-async def run_remote(api_url: str) -> dict:
+async def run_remote(api_url: str, only: list[str]) -> dict:
     import httpx
+
+    cases = [c for c in load("cases.json") if not only or c["id"] in only]
 
     headers = {"Authorization": f"Bearer {os.environ['EVAL_API_KEY']}"}
     async with httpx.AsyncClient(base_url=api_url, headers=headers, timeout=60) as client:
-        results = await run_suite(client, load("cases.json"), run_tag=secrets.token_hex(4))
+        results = await run_suite(client, cases, secrets.token_hex(4), details=True)
+
+    previous = REPORTS_DIR / "procurebench_remote.json"
+    if only and previous.exists():          # free AI limits can spread a full run over days
+        done = {r["id"] for r in results}
+        old = json.loads(previous.read_text(encoding="utf-8"))["cases"]
+        results = sorted(results + [r for r in old if r["id"] not in done], key=lambda r: r["id"])
     return build_report(results, "remote", [])
 
 
@@ -208,10 +229,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="ProcureBench runner (offline by default)")
     parser.add_argument("--api-url", help="Run against this server instead (real LLM calls; "
                                           "needs EVAL_API_KEY)")
+    parser.add_argument("--cases", default="", help="With --api-url: only these, e.g. PB-01,PB-08")
     args = parser.parse_args()
 
     if args.api_url:
-        run, name = run_remote(args.api_url), "procurebench_remote.json"
+        only = [c for c in args.cases.split(",") if c]
+        run, name = run_remote(args.api_url, only), "procurebench_remote.json"
     else:
         from evals.offline import prepare_offline
 
