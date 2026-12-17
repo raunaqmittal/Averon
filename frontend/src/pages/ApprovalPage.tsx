@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import {
   ApiError, errorMessage, previewQuantity, type Preview, type Trace, type WorkflowStatus,
 } from "../api/client";
+import type { EvidenceTab } from "../components/Evidence";
 import { Icon } from "../components/Icon";
 import { Banner, Comparison, Detail, Dialog, Finding, Slip, Tip } from "../components/Workspace";
-import { price, roleName, shortDate, usd } from "../components/ui";
+import { plainReasons, price, roleName, shortDate, usd } from "../components/ui";
 
 export type Decision = "approve" | "reject";
 const MAX_QUANTITY = 1_000_000;
@@ -16,11 +17,14 @@ interface Props {
   onDecide: (kind: Decision, quantity: number | undefined, note: string) => void;
   onStale: () => void;           // the request changed on the server: read it again
   back: React.ReactNode;
-  children: React.ReactNode;     // the saved activity
+  inspect: (tab: EvidenceTab) => void;
+  unconfirmed: number;           // claims the second model could not support
+  flagged: boolean;              // the explanation contradicts the recorded checks
+  children: React.ReactNode;     // shown when the saved activity cannot be loaded
 }
 
 /** For someone who may decide this request: try a quantity, then approve or reject. */
-export default function ApprovalPage({ info, trace, editsLeft, onDecide, onStale, back, children }: Props) {
+export default function ApprovalPage({ info, trace, editsLeft, onDecide, onStale, back, inspect, unconfirmed, flagged, children }: Props) {
   const { summary, workflow_id: id } = info;
   const { revision, required_role, due_at } = info.approval!;
   const original = summary.quantity ?? 0;
@@ -85,6 +89,10 @@ export default function ApprovalPage({ info, trace, editsLeft, onDecide, onStale
   return <>
     <div className="split review">
       <div>
+        <div className="bar">
+          <h2>Purchase details</h2>
+          <button className="quiet" onClick={() => inspect("checks")}><Icon name="layers" size={16} />Inspect evidence</button>
+        </div>
         <div className="quantity">
           <div><strong>Quantity</strong><p>{unit} each</p></div>
           <div className="qtywrap">
@@ -108,11 +116,16 @@ export default function ApprovalPage({ info, trace, editsLeft, onDecide, onStale
             <button className="quiet" onClick={() => setAttempt(attempt + 1)}>Try again</button>
           }>{failed} Approval is locked until the total is calculated.</Banner>}
           {warnings}
+          {(unconfirmed > 0 || flagged) && <Banner title="Part of the AI explanation is not confirmed" action={
+            <button className="quiet" onClick={() => inspect("verify")}>See what</button>
+          }>{unconfirmed > 0
+            ? `${unconfirmed} ${unconfirmed === 1 ? "claim has" : "claims have"} no proof in the recorded evidence. Do not rely on ${unconfirmed === 1 ? "it" : "them"}.`
+            : "It does not match the recorded checks."}</Banner>}
           {noEdits && <Banner title="No edit rechecks left">Restore the submitted quantity, or reject with a reason.</Banner>}
         </div>
         <section className="rule">
           <h2>{required_role === "MANAGER" ? "Why a manager?" : `Why ${roleName(required_role)}?`}</h2>
-          <p>{info.risk_reasons.join(". ") || "The risk rules require a reviewer."}</p>
+          <p>{plainReasons(info.risk_reasons) || "The risk rules require a reviewer."}</p>
         </section>
         <div className="findings">
           <Finding icon="building" title={summary.vendor_name ?? "Unknown supplier"}>
@@ -121,6 +134,9 @@ export default function ApprovalPage({ info, trace, editsLeft, onDecide, onStale
           </Finding>
           <Finding icon="wallet" title={typeof budget === "number" ? `${usd(budget)} available` : "Budget not confirmed"}>
             {summary.cost_center ?? "No cost center"} · Last budget check
+          </Finding>
+          <Finding icon="flow" title="Saved workflow activity">
+            <button className="link" onClick={() => inspect("timeline")}>Open timeline<Icon name="next" size={14} /></button>
           </Finding>
           {children}
         </div>
@@ -140,7 +156,7 @@ export default function ApprovalPage({ info, trace, editsLeft, onDecide, onStale
           </button>
         </div>
         <p className="disclaimer"><Icon name="info" size={15} />
-          <span>No order yet. {changed ? "An edited quantity is checked again." : "Approval starts the order step."} Target decision {shortDate(due_at)}.</span>
+          <span>No order yet. {changed ? "An edited quantity is checked again." : "Approval starts the order step."} Decide by {shortDate(due_at)}.</span>
         </p>
         <Tip>Change the quantity to preview a new total. Nothing is recorded until you approve or reject.
           {editsLeft !== undefined && ` ${editsLeft} edit ${editsLeft === 1 ? "recheck" : "rechecks"} left.`}</Tip>

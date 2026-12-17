@@ -108,7 +108,8 @@ footer .link { font-size: 12.5px; }
 .finding { gap: 12px; align-items: flex-start; padding-top: 16px; }
 .finding > svg { margin-top: 2px; color: var(--act); }
 .finding strong { font-weight: 550; }
-.finding p { font-size: 13.5px; margin: 2px 0 0; }
+.finding .text { color: var(--sub); line-height: 1.58; font-size: 13.5px; margin: 2px 0 0; }
+.finding.caution > svg { color: #895108; }
 .notice {
   margin: 0 0 16px;
   display: flex;
@@ -212,7 +213,7 @@ dialog .actions button { min-height: 45px; }
   .notice { flex-wrap: wrap; padding: 14px; gap: 10px; }
   .notice .quiet { width: 100%; }
   .bar { gap: 10px; }
-  .finding p { line-height: 1.53; }
+  .finding .text { line-height: 1.53; }
   footer { flex-direction: column-reverse; align-items: flex-start; padding: 16px 0; gap: 12px; }
   footer span { font-size: 11px; }
   dialog { padding: 19px; }
@@ -227,4 +228,17 @@ dialog .actions button { min-height: 45px; }
   .guide svg { display: none; }
   .right { gap: 9px; }
   .brand { font-size: 16px; }
+}
+
+dialog.drawer {
+  width: min(480px, 100%);
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0 0 0 auto;
+  border-radius: 0;
+  padding: 26px;
+}
+dialog .names { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 20px; }
+@media (max-width: 610px) {
+  dialog.drawer { padding: 19px; }
 }

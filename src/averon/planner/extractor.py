@@ -57,9 +57,12 @@ class IntentExtractor:
         if result.vendor_name:
             result.vendor_name = result.vendor_name.strip(" .,;") or None
 
-        # Enforce mandatory-field check regardless of what LLM returned
+        # Enforce mandatory-field check regardless of what LLM returned.
+        # A quantity or price of zero (or less) is a question for the requester, not a purchase.
         for field in self._MANDATORY:
-            if getattr(result, field, None) is None and field not in result.missing_fields:
+            value = getattr(result, field, None)
+            absent = value is None or (isinstance(value, float) and value <= 0)
+            if absent and field not in result.missing_fields:
                 result.missing_fields.append(field)
                 result.clarification_questions.append(
                     f"Could you please provide the {field.replace('_', ' ')}?"

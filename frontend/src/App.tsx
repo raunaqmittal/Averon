@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { submitWorkflow, type DemoRole } from "./api/client";
+import { getDirectory, submitWorkflow, type DemoRole, type Directory } from "./api/client";
 import { Icon, Mark } from "./components/Icon";
 import { Banner, Choice, Detail, Dialog, Empty, PageHead, Progress, Shell } from "./components/Workspace";
 import InboxPage from "./pages/InboxPage";
@@ -35,6 +35,7 @@ export default function App() {
   const [panel, setPanel] = useState<Panel | null>(null);
   const [guide, setGuide] = useState(() => sessionStorage.getItem("averon_guide") !== "off");
   const [reuse, setReuse] = useState(""); // text of a request being corrected
+  const [directory, setDirectory] = useState<Directory | null>(null);
   const home = useCallback(() => {
     setPanel(null);
     go("new");
@@ -46,7 +47,8 @@ export default function App() {
   const restricted = page === "inbox" || page === "stats";
   const pages = (Object.keys(destinations) as Page[]).filter(key =>
     demo || reviewer || (key !== "inbox" && key !== "stats"));
-  const active = user ? page : "new";
+  const locked = !user && !restoring && page !== "new"; // a link to an inner page, with no session yet
+  const active = user || locked ? page : "new";
   const staffId = !demo ? user.user_id : undefined;
   const runs = user?.runs_remaining;
 
@@ -106,7 +108,7 @@ export default function App() {
   }
 
   const notice = message || ready === false ? (
-    <Banner title={retryIn ? "Please wait" : ready === false ? "Connection unavailable" : "Request update"}
+    <Banner title={retryIn ? "Please wait" : ready === false ? "Connection unavailable" : "Please note"}
       action={ready === false || restoring
         ? <button className="quiet" disabled={!!busy} onClick={session.reconnect}>Reconnect</button>
         : <button className="quiet" onClick={() => session.setMessage("")}>Dismiss</button>}>
@@ -172,8 +174,18 @@ export default function App() {
             <SubmitPage key={staffId ?? "demo"} staffId={staffId} guide={guide} hideGuide={toggleGuide}
               busy={busy} onSubmit={submit} exhausted={runs === 0} canSubmit={user?.can_submit ?? true}
               onRequester={() => select("REQUESTER", "new")} onHistory={() => navigate("requests")}
-              notice={notice} reuse={reuse} onReused={() => setReuse("")} />
-          </> : (
+              notice={notice} reuse={reuse} onReused={() => setReuse("")}
+              directory={directory} closeDirectory={() => setDirectory(null)}
+              openDirectory={() => session.run("Opening…", async () => setDirectory(await getDirectory()))} />
+          </> : locked ? (
+            <Empty title={id ? "This request is private" : "Start a session to open this page"} action={
+              <div className="rolebuttons">
+                <button className="quiet" disabled={!!busy} onClick={() => session.run("Starting demo…", async () => { if (id) go("requests"); })}>Start private demo</button>
+                <button className="quiet" disabled={!!busy} onClick={() => setPanel("login")}>Staff sign in</button>
+              </div>}>
+              {id ? "Only the session or staff account that created it can open it." : "No key is needed for the private demo."}
+            </Empty>
+          ) : (
             <Shell.Provider key={user?.user_id} value={{ guide, hideGuide: toggleGuide, usage }}>
               {restricted && !reviewer ? <>
                 <PageHead head={active === "inbox" ? "Approval inbox" : "Statistics"}>

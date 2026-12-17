@@ -123,6 +123,20 @@ class ERPDatabaseTools:
             max_auto_usd=float(row[6]) if row[6] is not None else None,
         )
 
+    async def directory(self) -> dict:
+        """Suppliers that can be bought from and all cost centers, by name. READ_ONLY."""
+        async with get_connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT name, status FROM enterprise_vendors "
+                "WHERE status IN ('PREFERRED', 'APPROVED') ORDER BY status DESC, name"
+            )
+            suppliers = [{"name": r[0], "status": r[1]} for r in await cur.fetchall()]
+            await cur.execute(
+                "SELECT cost_center, department FROM enterprise_budgets ORDER BY cost_center"
+            )
+            centers = [{"code": r[0], "department": r[1]} for r in await cur.fetchall()]
+        return {"suppliers": suppliers, "cost_centers": centers}
+
     async def check_budget(self, cost_center: str, workflow_id: str = "") -> BudgetRecord | None:
         """
         Return the budget record for a cost center.

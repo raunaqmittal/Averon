@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ApiError, approveWorkflow, errorMessage, getWorkflowResult, getWorkflowStatus, getWorkflowTrace,
-  rejectWorkflow, type DemoRole, type WorkflowStatus,
+  ApiError, approveWorkflow, errorMessage, getEvidence, getWorkflowResult, getWorkflowStatus, getWorkflowTrace,
+  rejectWorkflow, type DemoRole, type Stage, type WorkflowStatus,
 } from "../api/client";
-import { Reliability, type Packet } from "../components/DecisionPacket";
+import type { Packet } from "../components/DecisionPacket";
+import { EvidencePanel, HowItWorks, support, type EvidenceTab } from "../components/Evidence";
 import { Icon, Mark } from "../components/Icon";
 import { Checks, Timeline } from "../components/TraceView";
-import { Banner, Comparison, Detail, Progress, Slip, Tip } from "../components/Workspace";
-import { price, roleName, shortDate, State, usd, useLoad } from "../components/ui";
+import { Banner, Comparison, Detail, Finding, Progress, Slip, Tip } from "../components/Workspace";
+import { plainReasons, price, roleName, shortDate, State, usd, useLoad } from "../components/ui";
 import ApprovalPage, { type Decision } from "./ApprovalPage";
 import { Receipt } from "./SubmitPage";
 
@@ -24,6 +25,16 @@ interface Props {
   onNew: () => void;
   onList: () => void;
 }
+
+// The steps of a first run, in order. The server says which one is running.
+const steps: [Stage, string, string][] = [
+  ["READ", "Reading your request", "AI finds the supplier, quantity, price and cost center."],
+  ["PLAN", "Planning the checks", "AI chooses which checks this purchase needs."],
+  ["POLICY", "Finding relevant policies", "The current purchasing policies are searched."],
+  ["CHECKS", "Checking supplier, budget and total", "Code reads the records and calculates the total."],
+  ["VERIFY", "Verifying the explanation", "A second AI model looks for proof of each claim."],
+  ["DECIDE", "Applying the approval rules", "Rules decide whether a person must approve."],
+];
 
 function Elapsed({ from }: { from: number }) {
   const [start] = useState(() => Date.now() - from * 1000);
@@ -47,6 +58,7 @@ function headline({ status, approval, decision, has_packet }: WorkflowStatus): s
     case "COMPLETED":
       return decision ? `Approved by ${roleName(decision.reviewer_role)}` : "Approved automatically";
     case "REJECTED":
+      if (decision?.decision === "EXPIRED") return "Nobody decided in time";
       return decision?.decision === "REJECTED"
         ? `Rejected by ${roleName(decision.reviewer_role)}` : "Blocked by the purchase checks";
     default:
@@ -61,6 +73,8 @@ export default function StatusPage(props: Props) {
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<[string, string] | null>(null);
+  const [tab, setTab] = useState<EvidenceTab | null>(null);
+  const [about, setAbout] = useState(false);
   const latest = useRef(0);
 
   // Only the newest answer counts: a slow poll must not overwrite the result of a decision.
@@ -95,6 +109,8 @@ export default function StatusPage(props: Props) {
   const packetLoad = useLoad(async () =>
     info?.has_packet ? await getWorkflowResult(workflowId) as Packet | null : null, version);
   const traceLoad = useLoad(async () => stopped ? getWorkflowTrace(workflowId) : null, version);
+  const evidenceLoad = useLoad(async () => stopped ? getEvidence(workflowId) : null, version);
+  const evidence = evidenceLoad.loading || evidenceLoad.error ? null : evidenceLoad.data;
   const packet = info?.has_packet ? packetLoad.data : null;
   // Never show the activity of an earlier state, such as the checks from before an edit.
   const trace = stopped && !traceLoad.loading && !traceLoad.error ? traceLoad.data : null;
@@ -138,7 +154,11 @@ export default function StatusPage(props: Props) {
   const back = demo && props.isReviewer && <div className="backrole">
     <button className="link" onClick={() => props.onRole("REQUESTER")}>Back to Requester<Icon name="right" size={15} /></button>
   </div>;
-  const agent = <h2 className="agenttitle"><Mark size={20} />Agent activity</h2>;
+  const agent = <div className="bar">
+    <h2 className="agenttitle"><Mark size={20} />Agent activity</h2>
+    <button className="link" onClick={() => setAbout(true)}>How this works<Icon name="info" size={15} /></button>
+  </div>;
+  const inspect = <button className="quiet" onClick={() => setTab("checks")}><Icon name="layers" size={16} />Inspect evidence</button>;
 
   const activity = info && <>
     {traceLoad.error && <Banner title="Activity unavailable" action={
@@ -148,8 +168,9 @@ export default function StatusPage(props: Props) {
     {!trace && !traceLoad.error && <p role="status">Loading the recorded checks…</p>}
   </>;
 
-  function running({ summary: s, request_text, running_for_s, decision }: WorkflowStatus) {
+  function running({ summary: s, request_text, running_for_s, decision, stage }: WorkflowStatus) {
     const deciding = sending || !!decision;
+    const at = deciding || error ? -1 : steps.findIndex(([key]) => key === stage);
     return <div className="split">
       <div>
         {agent}
@@ -159,7 +180,16 @@ export default function StatusPage(props: Props) {
             <div><strong>{deciding ? "Decision sent" : "Request received"}</strong>
               <p>{deciding ? "Approving a request is separate from creating the order." : request_text}</p></div>
           </li>
-          <li className={error ? "" : "live"}>
+          {at >= 0 ? steps.map(([key, name, text], i) => (
+            <li key={key} className={i < at ? "done" : i === at ? "live" : "pending"}
+                aria-current={i === at ? "step" : undefined}>
+              <span className="node">{i < at && <Icon name="check" size={14} />}</span>
+              <div>
+                <div className="step"><strong>{name}</strong>{i === at && <Elapsed from={running_for_s ?? 0} />}</div>
+                {i === at && <p>{text}</p>}
+              </div>
+            </li>
+          )) : <li className={error ? "" : "live"}>
             <span className="node" />
             <div>
               <div className="step">
@@ -168,7 +198,7 @@ export default function StatusPage(props: Props) {
               </div>
               <p>Averon checks the supplier, budget and policy evidence. Results appear when the workflow pauses or finishes.</p>
             </div>
-          </li>
+          </li>}
         </ol>
         <Tip>You can leave this page and come back from your requests. Leaving does not stop the checks.</Tip>
       </div>
@@ -184,7 +214,7 @@ export default function StatusPage(props: Props) {
   function waiting({ summary: s, approval }: WorkflowStatus) {
     const role = approval?.required_role;
     return <div className="split paused">
-      <div>{agent}{activity}{trace && <Timeline trace={trace} />}</div>
+      <div>{agent}{activity}</div>
       <aside>
         <Slip label="Requested amount" amount={usd(s.total_usd)} line={`${s.quantity ?? "—"} × ${price(s.unit_price, s.currency)}`}>
           <Detail label="Supplier">{s.vendor_name ?? "—"}</Detail>
@@ -194,12 +224,12 @@ export default function StatusPage(props: Props) {
         <div className="nextbox">
           {demo && (role === "MANAGER" || role === "FINANCE") &&
             <button className="primary" onClick={() => props.onRole(role)}>Review as {roleName(role)}<Icon name="right" size={16} /></button>}
-          <button className="quiet" onClick={() => void refresh()}>Check status</button>
+          {inspect}
         </div>
         <p className="disclaimer"><Icon name="info" size={15} /><span>
           No purchase order has been created.
           {!demo && ` It needs ${roleName(role)} approval from someone other than the requester.`}
-          {approval && ` Target decision ${shortDate(approval.due_at)}.`}
+          {approval && ` Decide by ${shortDate(approval.due_at)}.`}
         </span></p>
         {demo && <Tip>Switching roles opens this same request for review. You can change the quantity, approve or reject it.</Tip>}
         {back}
@@ -226,13 +256,16 @@ export default function StatusPage(props: Props) {
 
   function result({ summary: s, po_number, risk_reasons }: WorkflowStatus) {
     const ordered = status === "COMPLETED";
+    const expired = info!.decision?.decision === "EXPIRED";
     const original = packet?.human_edited && packet.original_quantity != null ? usd(packet.original_total_usd ?? null) : "";
     return <div className="split packet">
       <div>
+        <div className="bar"><h2>Decision packet</h2>{inspect}</div>
         <Banner pass={ordered} title={ordered ? `${usd(s.total_usd)} reserved from ${s.cost_center}` : "No order issued. No funds reserved."}>
           {ordered ? `Order ${po_number}`
             : status === "FAILED" ? trace?.failure_reason ?? "The order step did not complete."
-            : packet?.reviewer_note || risk_reasons.join(". ")}
+            : expired ? "The time to approve this request passed, so it was rejected automatically. Submit it again if it is still needed."
+            : packet?.reviewer_note || plainReasons(risk_reasons)}
         </Banner>
         {packetLoad.error && <Banner title="Decision details unavailable" action={
           <button className="quiet" onClick={packetLoad.reload}>Retry details</button>
@@ -241,10 +274,23 @@ export default function StatusPage(props: Props) {
           from={{ label: `Original · ${packet!.original_quantity}`, amount: original }}
           to={{ label: `Final · ${s.quantity}`, amount: usd(s.total_usd) }} />}
         {status !== "REJECTED" && packet?.reviewer_note && <p className="reviewnote">Reviewer note · {packet.reviewer_note}</p>}
-        {agent}
-        {activity}
-        {packet && <Reliability packet={packet} />}
-        {trace && <Timeline trace={trace} />}
+        <div className="findings">
+          {([
+            ["verify", "shield", "Verification report", support(evidence)],
+            ["sources", "policy", "Policy evidence",
+              `${evidence?.policy_citations.length ?? 0} cited ${evidence?.policy_citations.length === 1 ? "passage" : "passages"}`],
+            ["checks", "flow", "Recorded checks", `${trace?.steps.length ?? 0} steps`],
+            ["timeline", "time", "Workflow timeline", `${trace?.events.length ?? 0} saved events`],
+          ] as const).map(([key, icon, name, text]) => {
+            const load = key === "verify" || key === "sources" ? evidenceLoad : traceLoad;
+            return <Finding key={key} icon={icon} title={name}>
+              <button className="link" onClick={() => setTab(key)}>
+                {load.error ? "Unavailable. Open to retry" : load.loading ? "Loading…" : text}<Icon name="next" size={14} />
+              </button>
+            </Finding>;
+          })}
+        </div>
+        <Tip>Open the verification report to see which statements a second AI model could confirm, then read the cited policy text.</Tip>
       </div>
       <aside>
         <Slip label={ordered ? "Order total" : status === "REJECTED" ? "Rejected amount" : "Requested amount"}
@@ -288,14 +334,21 @@ export default function StatusPage(props: Props) {
       sending || status === "RUNNING" ? running(info)
       : reviewing ? null
       : status === "AWAITING_APPROVAL" ? waiting(info)
-      : status === "AWAITING_CLARIFICATION" || !info.has_packet ? incomplete(info)
+      : status === "AWAITING_CLARIFICATION" || (!info.has_packet && !info.decision) || (status === "FAILED" && !info.has_packet)
+        ? incomplete(info)
       : result(info))}
     {/* Hidden, not removed, while a decision is sent: if it is refused, the edits are still here. */}
     {reviewing && <div hidden={sending}>
       <ApprovalPage key={info!.approval!.revision} info={info!} trace={trace} editsLeft={props.editsLeft}
-                    onDecide={decide} onStale={() => void refresh()} back={back}>
-        {trace ? <Timeline trace={trace} /> : activity}
+                    onDecide={decide} onStale={() => void refresh()} back={back} inspect={setTab}
+                    unconfirmed={evidence?.verification?.unsupported_claims.length ?? 0}
+                    flagged={!!evidence?.verification?.flags.length}>
+        {!trace && activity}
       </ApprovalPage>
     </div>}
+    {tab && info && <EvidencePanel id={workflowId} tab={tab} setTab={setTab} close={() => setTab(null)}
+      load={{ ...evidenceLoad, data: evidence }} packet={packet} checks={activity}
+      timeline={trace ? <Timeline trace={trace} /> : activity} />}
+    {about && <HowItWorks close={() => setAbout(false)} />}
   </>;
 }

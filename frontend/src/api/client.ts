@@ -156,8 +156,15 @@ function acceptDemo({ token, ...user }: Identity & { token: string }): Identity 
 }
 
 export async function startDemo() {
-  const { body } = await send("/demo/sessions", { method: "POST", key: null });
-  return acceptDemo(body);
+  try {
+    return acceptDemo((await send("/demo/sessions", { method: "POST", key: null })).body);
+  } catch (err) {
+    // Our own 503 means the demo is off. A sleeping host's 503 has no message of ours.
+    if (err instanceof ApiError && err.message === "Demo sessions are disabled.") {
+      throw new ApiError(403, "The public demo is switched off at the moment. Your draft is kept. Staff can still sign in.");
+    }
+    throw err;
+  }
 }
 
 export async function switchRole(role: DemoRole) {
@@ -245,6 +252,8 @@ export function listWorkflows(status: string, limit: number, offset: number) {
   return get<WorkflowPage>(`/api/v1/workflows?limit=${limit}&offset=${offset}${filter}`);
 }
 
+export type Stage = "READ" | "PLAN" | "POLICY" | "CHECKS" | "VERIFY" | "DECIDE";
+
 export interface WorkflowStatus {
   workflow_id: string;
   status: string;
@@ -262,10 +271,11 @@ export interface WorkflowStatus {
   };
   // Set while a decision is open. `revision` goes back with a preview or decision.
   approval: { required_role: string; due_at: string; revision: string; can_review: boolean } | null;
-  decision: { decision: "APPROVED" | "EDITED" | "REJECTED"; reviewer_role: string | null } | null;
+  decision: { decision: "APPROVED" | "EDITED" | "REJECTED" | "EXPIRED"; reviewer_role: string | null } | null;
   po_number: string | null;
   has_packet: boolean;
   running_for_s: number | null;
+  stage: Stage | null; // the step running now, or null when it is not known
   request_text: string | null; // only for the person who wrote it
 }
 
@@ -308,6 +318,25 @@ export function getWorkflowTrace(id: string) {
   return get<Trace>(`/api/v1/workflows/${id}/trace`);
 }
 
+/** What was verified and which policy passages were used. Available before a decision. */
+export interface Evidence {
+  claims: string[];
+  verification: {
+    math_verified: boolean;
+    budget_sufficient: boolean | null;
+    schema_valid: boolean;
+    total_claims: number;
+    supported_claims: number;
+    unsupported_claims: string[];
+    flags: string[];
+  } | null;
+  policy_citations: { doc_key: string; doc_version: string; section_heading: string | null; excerpt: string }[];
+}
+
+export function getEvidence(id: string) {
+  return get<Evidence>(`/api/v1/workflows/${id}/evidence`);
+}
+
 export interface Stats {
   total_runs: number;
   by_status: Record<string, number>;
@@ -333,6 +362,16 @@ export interface PolicyDocument {
 
 export async function listDocuments() {
   return (await get<{ documents: PolicyDocument[] }>("/api/v1/documents")).documents;
+}
+
+/** Names a requester can use. No contact details or balances. */
+export interface Directory {
+  suppliers: { name: string; status: string }[];
+  cost_centers: { code: string; department: string }[];
+}
+
+export function getDirectory() {
+  return get<Directory>("/api/v1/documents/directory");
 }
 
 // ---------------------------------------------------------------------------

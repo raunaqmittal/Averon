@@ -104,6 +104,20 @@ FAKE_PLAN = {
 class TestRiskEngine:
     engine = RiskEngine()
 
+    @pytest.mark.parametrize(("total", "foreign", "tier"), [
+        (2000.0, True, RiskTier.TIER_1),       # policy: ABOVE $2,000
+        (2000.01, True, RiskTier.TIER_2),
+        (2000.01, False, RiskTier.TIER_1),     # the same amount in USD stays with a manager
+    ])
+    def test_foreign_currency_above_2000_needs_finance(self, total, foreign, tier):
+        result = self.engine.classify(
+            total_usd=total, vendor_status="PREFERRED", handles_pii=False,
+            budget_sufficient=True, policy_conflict_detected=False, foreign_currency=foreign,
+        )
+        assert result.tier == tier
+        assert ("Foreign-currency purchase exceeds $2,000" in result.reasons) == (
+            tier == RiskTier.TIER_2)
+
     def test_tier_0_happy_path(self):
         result = self.engine.classify(
             total_usd=380.0,

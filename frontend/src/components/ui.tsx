@@ -107,3 +107,32 @@ export function price(value: number | null, currency: string | null): string {
     return `${value}${currency ? " " + currency : ""}`;
   }
 }
+
+// The server's risk reasons, in words that need no knowledge of risk tiers.
+const wording: [RegExp, string][] = [
+  [/^Total (\S+) exceeds Tier 0 limit (\S+)$/, "The total of $1 is over the $2 automatic approval limit"],
+  [/^Total (\S+) exceeds Tier 1 limit (\S+)$/, "The total of $1 is over the $2 manager limit"],
+  [/^Insufficient budget$/, "The cost center does not have enough budget"],
+  [/^Request handles PII data$/, "The purchase involves personal data"],
+  [/^Active vs superseded policy conflict detected$/, "The request relies on a policy that has been replaced"],
+  [/^Vendor status is 'UNKNOWN'.*$/, "The supplier is not in the registry"],
+  [/^Vendor status is .*$/, "The supplier is not approved"],
+  [/^Vendor is APPROVED, not PREFERRED.*$/, "Only preferred suppliers qualify for automatic approval"],
+  [/^Vendor is blacklisted.*$/, "The supplier is blocked, so no order is allowed"],
+  [/^Foreign-currency purchase exceeds (\S+)$/, "Finance must approve foreign-currency purchases over $1"],
+  [/^Total could not be computed.*$/, "The total could not be calculated"],
+  [/^Computed total failed deterministic verification.*$/, "The total did not pass an independent recalculation, so no order is allowed"],
+  [/^Deterministic math\/schema check failed.*$/, "A calculation or budget check failed, so it cannot be approved automatically"],
+  [/^Policy retrieval failed.*$/, "The policies could not be searched, so it cannot be approved automatically"],
+  [/^Grounding verification failed.*$/, "The AI explanation could not be fully confirmed, so it cannot be approved automatically"],
+  [/^Request flagged as a possible prompt injection.*$/, "The text looks like an attempt to mislead the AI, so a person must review it"],
+  [/^Prompt-injection screening did not run.*$/, "The safety screening did not run, so it cannot be approved automatically"],
+];
+
+/** Reasons as sentences. A reason that is not known here is shown as it is. */
+export function plainReasons(reasons: string[]): string {
+  return reasons.map(reason => {
+    const known = wording.find(([pattern]) => pattern.test(reason));
+    return (known ? reason.replace(known[0], known[1]) : reason) + ".";
+  }).join(" ");
+}

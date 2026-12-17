@@ -256,7 +256,7 @@ async def get_run(workflow_id: str, demo_session_id: str | None = None) -> dict 
         "po_number": packet.get("po_number"),
         "approval": {"required_role": row[9], "due_at": row[10].isoformat()} if open_now else None,
         "decision": {"decision": row[8], "reviewer_role": row[11]}
-        if row[8] in ("APPROVED", "EDITED", "REJECTED") else None,
+        if row[8] in ("APPROVED", "EDITED", "REJECTED", "EXPIRED") else None,
         "running_for_s": max(0, row[12]) if row[0] == "RUNNING" else None,
     }
 
@@ -329,6 +329,7 @@ _EVENT_DETAILS = {
                            "required_role": "text"},
     "APPROVAL_DECIDED": {"decision": "text", "reviewer_role": "text",
                          "edited_args": {"quantity": "number"}},
+    "APPROVAL_EXPIRED": {"required_role": "text"},
     "REQUEST_EDITED": {"from_quantity": "number", "to_quantity": "number",
                        "old_total_usd": "amount", "new_total_usd": "amount",
                        "approved_tier": "text", "new_tier": "text",

@@ -104,6 +104,44 @@ One request now stays on one page from the first check to its outcome, whoever i
 
 ---
 
+## Evaluator experience — Phase 4, evidence and remaining rules (2026-12-17)
+
+Feature work is complete with this phase. Next are testing (Phase 5 and roadmap Step 16) and the final documentation (Step 17). No migration and no new dependency.
+
+### Evidence and guidance
+
+- `GET /api/v1/workflows/{id}/evidence` returns the claims, the verification report and the cited policy passages. It works while a request waits for approval, so a reviewer sees disputed claims before deciding. It reads the saved checkpoint with the same code that fills the final packet. Access rules are those of the request itself.
+- The request page has an evidence panel with Checks, Verification, Sources and Timeline. The reviewer gets a warning when a claim has no proof.
+- `stage` in the status response names the step that is running. It is read from the latest checkpoint, so it is never guessed. It is null when unknown, and the page then shows only the elapsed time.
+- Risk reasons are shown in plain words. An unknown reason is shown unchanged.
+
+### Policy rules now enforced
+
+| Rule | Behaviour |
+|---|---|
+| Approval within 48 hours (policy v2.1 §2) | An undecided request becomes `REJECTED` with approval status `EXPIRED`. There is no scheduler: overdue requests are closed whenever requests are read, and a late decision is refused (409). **Old pending staff requests close the first time anyone opens a list.** |
+| Foreign currency over $2,000 (§2) | Needs Finance. Applies to any non-USD request, whatever the supplier status. |
+| Quantity or price of zero or less | The requester is asked for the value. Before, the run was rejected. |
+
+Not enforced, on purpose: the hardware price caps per category. The request has no item category.
+
+### Smaller changes
+
+- The editor offers a list of suppliers and cost centers (`GET /api/v1/documents/directory`, names only, blocked suppliers left out).
+- A link to an inner page in a new tab opens that page after a session is started.
+- "The public demo is switched off" replaces a misleading connection error.
+- Demo mode capped every model at 1,536 output tokens, which the guard model refuses, so no demo purchase could be approved automatically. The guard now has its own limit. Confirmed on the deployed site.
+- A rationale that calls an unregistered supplier "NOT FOUND" is no longer reported as contradicting the registry.
+- `render.yaml`, `.env.example` and the deployment guide include the demo settings.
+
+### Verification
+
+- **502 backend tests**, 31 Vitest tests, `ruff`, `mypy`, `tsc` and the production build pass. Offline ProcureBench is now **33 of 35** (PB-28 passes; PB-29 and PB-34 remain documented mismatches).
+- Chrome at 1366, 768, 390 and 360 px with the LLM, embeddings and FX faked: evidence before and after a decision, live steps, the Phase 3 journeys and failure cases, an expired request, and inner links. [Screenshots](evaluator-review/phase4/).
+- Phase 4 itself has not run against real models or on the deployed site.
+
+---
+
 ## Earlier hardening roadmap and deployment history
 
 The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap is fixing this, one step at a time, with tests against a real Postgres.

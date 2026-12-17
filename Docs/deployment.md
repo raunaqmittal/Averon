@@ -101,6 +101,19 @@ Do the same again whenever `EMBEDDING_MODEL` is changed. Google's deprecation pa
 | `DEMO_REQUESTER_API_KEY`, `DEMO_MANAGER_API_KEY`, `DEMO_FINANCE_API_KEY` | One each: `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Read only by `scripts/seed_db.py`, which creates one demo user per key (minimum 32 characters). Not needed by the running API. |
 | `CORS_ALLOWED_ORIGINS` | `https://averon.pages.dev` (update after Cloudflare deploy) |
 
+### Public demo settings
+
+The demo lets a visitor use the site without a key. It stays off until `DEMO_ENABLED` is `true` **and** all three caps are above zero.
+
+| Env Var | Starting value | Meaning |
+|---|---|---|
+| `DEMO_ENABLED` | `true` | `false` switches the public demo off. Staff sign-in is not affected. |
+| `DEMO_PROVIDER_CALLS_PER_HOUR` | `60` | AI calls per hour, shared by all visitors. One run makes about 7. |
+| `DEMO_PROVIDER_CALLS_PER_DAY` | `200` | AI calls per day, shared by all visitors. |
+| `DEMO_PROVIDER_TOKENS_PER_DAY` | `300000` | Tokens per day, shared by all visitors. |
+
+Check the caps against your own Groq and Gemini limits. **Run the migrations before deploying a new backend**, and deploy the backend before the frontend: without migration 005 every sign-in fails, including staff.
+
 ### Option B — Manual Deploy
 
 ```bash
@@ -121,7 +134,7 @@ curl https://averon-api.onrender.com/health
 # Check readiness (DB connected)
 curl https://averon-api.onrender.com/ready
 
-# Run database migrations from a local machine. Applies every migration (001–004); safe to re-run.
+# Run database migrations from a local machine. Applies every migration (001–005); safe to re-run.
 # Re-run after every release that adds a migration file.
 uv run python scripts/migrate.py
 

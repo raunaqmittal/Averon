@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { pendingRequest } from "../api/client";
+import { pendingRequest, type Directory } from "../api/client";
 import { Icon, type IconName } from "../components/Icon";
 import { Banner, Detail, Dialog, Finding, Slip } from "../components/Workspace";
 
@@ -72,6 +72,9 @@ interface Props {
   notice: React.ReactNode;
   reuse: string;          // the text of an earlier request to correct and submit again
   onReused: () => void;
+  directory: Directory | null;
+  openDirectory: () => void;
+  closeDirectory: () => void;
 }
 
 export default function SubmitPage(props: Props) {
@@ -108,6 +111,16 @@ export default function SubmitPage(props: Props) {
       setReplacement(value);
       setModal("replace");
     } else replace(value);
+  }
+
+  /** Put a name where the cursor is, with spaces around it. */
+  function insert(name: string) {
+    const at = editor.current?.selectionEnd ?? text.length;
+    const before = text.slice(0, at), after = text.slice(at);
+    save({ ...draft, text: (before && !/\s$/.test(before) ? before + " " : before) + name
+      + (after && !/^[\s.,]/.test(after) ? " " + after : after) });
+    props.closeDirectory();
+    requestAnimationFrame(() => editor.current?.focus());
   }
 
   // Asks before replacing an edited draft, like choosing an example does.
@@ -182,6 +195,9 @@ export default function SubmitPage(props: Props) {
                 <Icon name={showDepartment ? "down" : "plus"} size={14} />
                 {showDepartment ? "Hide department" : department || "Add department"}
               </button>
+              <button type="button" className="link" disabled={!!props.busy} onClick={props.openDirectory}>
+                <Icon name="building" size={14} />Suppliers and cost centers
+              </button>
               {showDepartment && <>
                 <label htmlFor="dept">Department (optional)</label>
                 <input id="dept" value={department} disabled={!!props.busy}
@@ -227,6 +243,18 @@ export default function SubmitPage(props: Props) {
       <p>Choose a draft, then edit it freely. Checks only run when you submit.</p>
       {choices(true)}
       <button className="link" onClick={() => choose("")}>Start blank<Icon name="right" size={15} /></button>
+    </Dialog>}
+    {props.directory && <Dialog title="Suppliers and cost centers" close={props.closeDirectory}>
+      <p>Choose a name to add it to your request where the cursor is.</p>
+      <h3>Cost centers</h3>
+      <div className="names">{props.directory.cost_centers.map(c =>
+        <button key={c.code} className="quiet" title={c.department} onClick={() => insert(c.code)}>{c.code}</button>)}</div>
+      <h3>Preferred suppliers</h3>
+      <div className="names">{props.directory.suppliers.filter(s => s.status === "PREFERRED").map(s =>
+        <button key={s.name} className="quiet" onClick={() => insert(s.name)}>{s.name}</button>)}</div>
+      <h3>Approved suppliers · Always need a reviewer</h3>
+      <div className="names">{props.directory.suppliers.filter(s => s.status !== "PREFERRED").map(s =>
+        <button key={s.name} className="quiet" onClick={() => insert(s.name)}>{s.name}</button>)}</div>
     </Dialog>}
     {modal === "replace" && <Dialog title="Replace edited draft?" close={close}>
       <p>Your unsent changes will be cleared.</p>

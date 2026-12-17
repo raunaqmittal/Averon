@@ -2,7 +2,7 @@
 // The backend returns only allow-listed fields, so everything here is safe to show.
 import type { Trace, TraceStep } from "../api/client";
 import { Icon } from "./Icon";
-import { formatDate, price, roleName, tiers, usd } from "./ui";
+import { formatDate, plainReasons, price, roleName, tiers, usd } from "./ui";
 
 const amount = (value: unknown) => usd(typeof value === "number" || typeof value === "string" ? value : null);
 
@@ -45,7 +45,7 @@ export function Checks({ trace, currency, tier, reasons }: {
   const rows = trace.steps.map(step => read(step, currency, total));
   if (tier) rows.push([
     tier === "TIER_0" ? "Automatic approval" : `${tiers[tier]} review`, "Risk rules",
-    reasons.join(". ") || "Preferred supplier, within the automatic limit and no blocking flags.",
+    plainReasons(reasons) || "Preferred supplier, within the automatic limit and no blocking flags.",
     tier === "TIER_0",
   ]);
   if (!rows.length) return <p>No checks were recorded.</p>;
@@ -65,24 +65,36 @@ export function Checks({ trace, currency, tier, reasons }: {
 const events: Record<string, string> = {
   WORKFLOW_SUBMITTED: "Request received", TOOL_EXECUTED: "Check recorded",
   APPROVAL_REQUESTED: "Review requested", APPROVAL_DECIDED: "Reviewer decided",
-  REQUEST_EDITED: "Quantity changed", BUDGET_RESERVED: "Budget reserved",
+  APPROVAL_EXPIRED: "Nobody decided in time", REQUEST_EDITED: "Quantity changed", BUDGET_RESERVED: "Budget reserved",
   PO_CREATED: "Purchase order created", WORKFLOW_COMPLETED: "Completed",
   WORKFLOW_REJECTED: "Rejected", WORKFLOW_FAILED: "Failed",
   WORKFLOW_AWAITING_APPROVAL: "Waiting for a reviewer",
   WORKFLOW_AWAITING_CLARIFICATION: "Waiting for details",
 };
 
-/** {"status": "PREFERRED", "risk_level": "LOW"} → "status: PREFERRED · risk level: LOW" */
+const tools: Record<string, string> = {
+  lookup_vendor: "Supplier lookup", check_budget: "Budget check", get_fx_rate: "Exchange rate",
+  compute_total: "Purchase total", create_purchase_order: "Purchase order",
+};
+
+/** {"cost_center": "LEGAL", "amount_usd": 5} → "Cost center LEGAL · Amount $5.00" */
 function describe(values: Record<string, unknown>): string {
   return Object.entries(values)
-    .filter(([, value]) => value !== null && typeof value !== "object")
-    .map(([name, value]) => `${name.replace(/_/g, " ")}: ${value}`)
+    .filter(([name, value]) => value !== null && typeof value !== "object" && name !== "step_id" && value !== "SUCCESS")
+    .map(([name, value]) => {
+      if (name === "tool") return tools[String(value)] ?? value;
+      const shown = name.endsWith("_usd") ? amount(value)
+        : typeof value === "boolean" ? (value ? "yes" : "no")
+        : tiers[String(value)] ?? (/^[A-Z]+$/.test(String(value)) && name !== "cost_center" ? roleName(String(value)) : value);
+      const label = name.replace(/_usd$/, "").replace(/_/g, " ").replace("vendor", "supplier");
+      return `${label[0].toUpperCase()}${label.slice(1)} ${shown}`;
+    })
     .join(" · ");
 }
 
 export function Timeline({ trace }: { trace: Trace }) {
-  return <details className="more">
-    <summary>Workflow timeline · {trace.events.length} saved events</summary>
+  return <>
+    <p>Saved events in your local time. Checks that were saved together share a time.</p>
     <ol className="trail">
       {trace.events.map((event, i) => (
         <li key={i} className="done">
@@ -97,5 +109,5 @@ export function Timeline({ trace }: { trace: Trace }) {
         </li>
       ))}
     </ol>
-  </details>;
+  </>;
 }

@@ -7,6 +7,7 @@ GET   /api/v1/workflows/stats         Counts and averages — reviewers only
 GET   /api/v1/workflows/{id}          Full ProcurementDecisionPacket
 GET   /api/v1/workflows/{id}/status   Lightweight status check
 GET   /api/v1/workflows/{id}/trace    Tool steps + audit timeline (redacted)
+GET   /api/v1/workflows/{id}/evidence Verification report + cited policy passages
 
 Status and results are read from the workflow_runs table (durable), not from memory.
 
@@ -22,9 +23,9 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 
 from averon.api.dependencies import AppSettings, CurrentUser, Graph, Reviewer
 from averon.api.middleware import REVIEWER_ROLES, User, current_user
-from averon.approval.approval_service import refusal
+from averon.approval.approval_service import ApprovalService, refusal
 from averon.db import workflow_store as store
-from averon.orchestration.runner import run_workflow
+from averon.orchestration.runner import current_stage, read_evidence, run_workflow
 from averon.schemas.decision import WorkflowStatus
 from averon.schemas.request import WorkflowRequest
 
@@ -36,6 +37,7 @@ router = APIRouter(
 
 async def _visible_run(workflow_id: uuid.UUID, user: User) -> dict:
     """Load a run the user may see. Unknown and not-yours both give 404 (no id probing)."""
+    await ApprovalService().expire_overdue()
     run = await store.get_run(str(workflow_id), user.demo_session_id)
     if run is None or (user.role not in REVIEWER_ROLES and run["user_id"] != user.id):
         raise HTTPException(status_code=404, detail="Workflow not found.")
@@ -98,6 +100,7 @@ async def list_workflows(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> dict:
     """One page of workflows, newest first. A REQUESTER gets only their own."""
+    await ApprovalService().expire_overdue()
     owner = None if user.role in REVIEWER_ROLES else user.id
     return await store.list_runs(owner, status, limit, offset, user.demo_session_id)
 
@@ -105,6 +108,7 @@ async def list_workflows(
 @router.get("/stats")
 async def workflow_stats(user: Reviewer) -> dict:
     """Counts by status and tier, average ERS and latency, total tokens. Reviewers only."""
+    await ApprovalService().expire_overdue()
     return await store.get_stats(user.demo_session_id)
 
 
@@ -120,10 +124,18 @@ async def get_workflow_trace(workflow_id: uuid.UUID, user: CurrentUser) -> dict:
     )
 
 
+@router.get("/{workflow_id}/evidence")
+async def get_workflow_evidence(workflow_id: uuid.UUID, graph: Graph, user: CurrentUser) -> dict:
+    """The claims, what was verified and the policy passages used (same access as detail).
+    Available while a request waits for approval, so a reviewer sees it before deciding."""
+    run = await _visible_run(workflow_id, user)
+    if run["status"] == "RUNNING":
+        raise HTTPException(status_code=202, detail="Workflow has not stopped yet.")
+    return await read_evidence(graph, str(workflow_id))
+
+
 @router.get("/{workflow_id}/status")
-async def get_workflow_status(
-    workflow_id: uuid.UUID, settings: AppSettings, user: CurrentUser
-) -> dict:
+async def get_workflow_status(workflow_id: uuid.UUID, graph: Graph, user: CurrentUser) -> dict:
     """
     Lightweight status check. Frontend polls this while status is RUNNING.
 
@@ -151,6 +163,8 @@ async def get_workflow_status(
         "po_number": run["po_number"],
         "has_packet": bool(run["final_packet"]),
         "running_for_s": run["running_for_s"],
+        "stage": await current_stage(graph, str(workflow_id))
+        if run["status"] == "RUNNING" else None,
         "request_text": run["raw_request"] if run["user_id"] == user.id else None,
     }
 

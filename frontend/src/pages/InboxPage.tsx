@@ -32,7 +32,7 @@ export default function InboxPage({ role, onReview, roles }: Props) {
             <span className="tile"><Icon name="file" size={20} /></span>
             <span className="item">
               <strong>{item.item_description ?? item.vendor_name ?? "Purchase request"}</strong>
-              <span>{item.vendor_name ?? "Unknown supplier"} · Target {shortDate(item.expires_at)}</span>
+              <span>{item.vendor_name ?? "Unknown supplier"} · Decide by {shortDate(item.expires_at)}</span>
             </span>
             <span className="moment">{shortDate(item.requested_at)}</span>
             <State status="AWAITING_APPROVAL" reviewer={roleName(item.required_role)} />

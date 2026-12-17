@@ -2,6 +2,8 @@
 Workflow runner — runs the graph and keeps the database records in step with it.
 
   run_workflow()    start a new workflow (workflow_runs row must already exist)
+  current_stage()   which step a running workflow is on
+  read_evidence()   verification and policy passages of a stopped workflow
   preview_edit()    what a different quantity would cost — writes nothing
   apply_decision()  record a reviewer's decision, then resume the paused workflow
   recover_runs()    at startup: finish or fail anything a crash left as RUNNING
@@ -22,7 +24,7 @@ from averon.db import demo
 from averon.db import workflow_store as store
 from averon.db.pool import get_connection
 from averon.orchestration.graph import APPROVAL_NODE, resume_with_decision, validate_decision
-from averon.orchestration.nodes import preview_quantity
+from averon.orchestration.nodes import preview_quantity, review_evidence
 from averon.orchestration.state import WorkflowState
 
 logger = logging.getLogger(__name__)
@@ -99,6 +101,36 @@ async def run_workflow(graph, workflow_id: str, request_text: str, department: s
         return
 
     await _sync(graph, workflow_id)
+
+
+# Graph node → the step shown to people while a workflow runs
+_STAGES = {
+    "intake_node": "READ", "planner_node": "PLAN", "retrieval_node": "POLICY",
+    "apply_edit_node": "CHECKS", "executor_node": "CHECKS", "verification_node": "VERIFY",
+    "risk_node": "DECIDE", "post_approval_node": "DECIDE", "finalize_node": "DECIDE",
+}
+
+
+async def current_stage(graph, workflow_id: str) -> str | None:  # noqa: ANN001
+    """The step running now, read from the latest checkpoint. None if it is not known."""
+    try:
+        state = await graph.aget_state(_config(workflow_id))
+    except Exception as exc:   # progress is a nicety: the status itself must still be returned
+        logger.warning("Could not read workflow progress", extra={"error": str(exc)})
+        return None
+    return next((_STAGES[node] for node in state.next if node in _STAGES), None)
+
+
+async def read_evidence(graph, workflow_id: str) -> dict:  # noqa: ANN001
+    """What was verified and which policy passages were used, before or after a decision."""
+    values = (await graph.aget_state(_config(workflow_id))).values
+    report = values.get("verification_report")
+    citations, verification = review_evidence(values)
+    return {
+        "claims": (report or {}).get("claims") or [],
+        "verification": verification.model_dump(mode="json") if report else None,
+        "policy_citations": [c.model_dump(mode="json") for c in citations],
+    }
 
 
 async def preview_edit(graph, workflow_id: str, quantity: float, reviewer: dict,  # noqa: ANN001

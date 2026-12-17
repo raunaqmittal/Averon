@@ -88,9 +88,12 @@ def contradictions(synthesis: Synthesis, done: dict, total_usd: str | None) -> l
     found: list[str] = []
 
     actual_status = done.get("lookup_vendor", {}).get("status", "UNKNOWN")
-    if synthesis.vendor_status and synthesis.vendor_status.upper() != actual_status:
+    stated_status = (synthesis.vendor_status or "").upper().replace("_", " ")
+    if actual_status == "UNKNOWN" and stated_status in ("NOT FOUND", "UNREGISTERED"):
+        stated_status = "UNKNOWN"   # different words for the same fact
+    if stated_status and stated_status != actual_status:
         found.append(
-            f"Rationale says vendor status is {synthesis.vendor_status.upper()}, "
+            f"Rationale says vendor status is {stated_status}, "
             f"vendor registry says {actual_status}"
         )
 

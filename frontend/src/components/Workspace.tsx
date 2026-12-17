@@ -1,8 +1,8 @@
 import { createContext, Fragment, useContext, useEffect, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
 
-export function Dialog({ title, close, children }: {
-  title: string; close: () => void; children: ReactNode;
+export function Dialog({ title, close, children, drawer }: {
+  title: string; close: () => void; children: ReactNode; drawer?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -11,7 +11,7 @@ export function Dialog({ title, close, children }: {
     return () => node.close();
   }, []);
   return (
-    <dialog ref={ref} aria-labelledby="dialog-title" onCancel={close}
+    <dialog ref={ref} className={drawer ? "drawer" : undefined} aria-labelledby="dialog-title" onCancel={close}
       onClick={e => {
         if (e.target !== e.currentTarget) return;
         const b = e.currentTarget.getBoundingClientRect();
@@ -44,12 +44,12 @@ export function Banner({ title, children, action, pass }: {
   </div>;
 }
 
-export function Finding({ icon, title, children }: {
-  icon: IconName; title: string; children: ReactNode;
+export function Finding({ icon, title, children, warn }: {
+  icon: IconName; title: string; children: ReactNode; warn?: boolean;
 }) {
-  return <div className="finding">
+  return <div className={`finding${warn ? " caution" : ""}`}>
     <Icon name={icon} size={19} />
-    <div><strong>{title}</strong><p>{children}</p></div>
+    <div><strong>{title}</strong><div className="text">{children}</div></div>
   </div>;
 }
 

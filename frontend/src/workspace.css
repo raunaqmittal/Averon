@@ -28,6 +28,7 @@
 }
 .editor textarea:focus { outline: none; }
 .department { margin: 6px 0 14px; }
+.department .link { margin-right: 20px; }
 .department label { display: block; margin-top: 10px; }
 .send {
   display: flex;
@@ -111,7 +112,7 @@ dialog .choice .item, dialog .choice .item span { display: block; }
 .onboard .bar button { color: var(--sub); }
 .onboard .finding { padding-top: 15px; }
 .onboard .finding > svg { margin-top: 3px; }
-.onboard .finding p { margin: 0; font-size: 13px; }
+.onboard .finding .text { margin: 0; font-size: 13px; }
 .onboard .finding strong { font-size: 13.5px; }
 
 @media (max-width: 1170px) {

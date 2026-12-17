@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from averon.api.dependencies import AppSettings, Graph, Reviewer
 from averon.api.middleware import User, reviewer
 from averon.approval.approval_service import (
+    ApprovalExpiredError,
     ApprovalService,
     NotAuthorizedError,
     NotAwaitingApprovalError,
@@ -76,6 +77,10 @@ def _safe_errors() -> Iterator[None]:
         raise HTTPException(
             status_code=409, detail="This request changed after you opened it. Review it again."
         ) from exc
+    except ApprovalExpiredError as exc:
+        raise HTTPException(
+            status_code=409, detail="The time to decide this request has passed."
+        ) from exc
     except NotAwaitingApprovalError as exc:
         raise HTTPException(status_code=409, detail="Workflow is not awaiting approval.") from exc
     except NotAuthorizedError as exc:
@@ -106,7 +111,9 @@ async def _decide(graph, workflow_id: uuid.UUID, decision: dict, user: User,  # 
 @router.get("/pending")
 async def list_pending_approvals(settings: AppSettings, user: Reviewer) -> dict:
     """Reviewer inbox: open requests this reviewer's role may decide, minus their own."""
-    return {"pending": await ApprovalService().pending_for(asdict(user))}
+    service = ApprovalService()
+    await service.expire_overdue()
+    return {"pending": await service.pending_for(asdict(user))}
 
 
 @router.post("/{workflow_id}/preview")

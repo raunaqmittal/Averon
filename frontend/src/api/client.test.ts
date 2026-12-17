@@ -126,6 +126,14 @@ describe("sign-in and role detection", () => {
     expect(getKey()).toBeNull();
   });
 
+  it("says the demo is switched off instead of reporting a lost connection", async () => {
+    fetchMock.mockResolvedValueOnce(errorReply(503, "Demo sessions are disabled."));
+    const err = await failure(startDemo());
+    expect(err.status).toBe(403);                       // not a connection problem
+    expect(err.message).toContain("switched off");
+    expect(getKey()).toBeNull();
+  });
+
   it("never logs out the new actor on a stale 401", async () => {
     fetchMock.mockResolvedValueOnce(reply(201, demo));
     await startDemo();

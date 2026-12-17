@@ -610,3 +610,90 @@ async def test_preview_uses_the_recorded_rate_and_names_blockers(
     assert (seen["proposed"]["total_usd"], seen["fx_rate"]) == ("7323.75", 1.085)
     seen = (await c.post(f"{APP}/{unknown}/preview", headers=finance, json={"quantity": 1})).json()
     assert "not in the registry" in seen["warnings"][0] and "$50.00" in seen["warnings"][1]
+
+
+async def test_evidence_is_available_before_the_decision(enabled, anon_client, fakes, policies):
+    c = anon_client
+    fakes.set_llm(KEYBOARDS, llm_plan(), verdicts="1: SUPPORTED\n2: UNSUPPORTED\n3: SUPPORTED")
+    h, stranger = await new(c), await new(c)
+    wf = (await submit(c, h)).json()["workflow_id"]
+    path = f"{WF}/{wf}/evidence"
+    assert (await c.get(path, headers=stranger)).status_code == 404
+
+    seen = (await c.get(path, headers=h)).json()
+    assert len(seen["claims"]) == 3
+    report = seen["verification"]
+    assert (report["supported_claims"], report["total_claims"]) == (2, 3)
+    assert report["unsupported_claims"] == [seen["claims"][1]] and report["math_verified"]
+    assert seen["policy_citations"] and all(x["excerpt"] for x in seen["policy_citations"])
+
+    manager = await switch(c, h, "MANAGER")
+    packet = (await c.post(f"{APP}/{wf}/approve", headers=manager, json={})).json()["final_packet"]
+    assert packet["verification"] == report                      # one builder, same report
+    assert packet["policy_citations"] == seen["policy_citations"]
+
+
+async def test_running_status_names_the_real_step(enabled, anon_client, fakes, policies):
+    """The step comes from the checkpoint, read here while the model is being called."""
+    from averon.orchestration import nodes
+
+    c = anon_client
+    fakes.set_llm(MICE, llm_plan())
+    h = await new(c)
+    seen = []
+
+    async def look(*args, **kwargs):
+        [run] = (await c.get(WF, headers=h)).json()["items"]
+        seen.append((await status_of(c, h, run["workflow_id"]))["stage"])
+        return await fakes.llm.complete(*args, **kwargs)
+
+    fakes._monkeypatch.setattr(nodes._gateway, "complete", look)
+    wf = (await submit(c, h)).json()["workflow_id"]
+    assert list(dict.fromkeys(seen)) == ["READ", "PLAN", "POLICY", "VERIFY"]
+    assert (await status_of(c, h, wf))["stage"] is None
+
+
+async def test_an_undecided_request_expires_without_an_order(
+    enabled, anon_client, fakes, policies, clean_db
+):
+    c = anon_client
+    fakes.set_llm(KEYBOARDS, llm_plan())
+    h = await new(c)
+    late, fresh = [(await submit(c, h, k)).json()["workflow_id"] for k in ("one", "two")]
+    manager = await switch(c, h, "MANAGER")
+    with psycopg.connect(clean_db) as conn:
+        conn.execute("UPDATE approval_requests SET expires_at = NOW() - interval '1 second' "
+                     "WHERE workflow_id = %s", (late,))
+
+    refused = await c.post(f"{APP}/{late}/approve", headers=manager, json={})
+    assert refused.status_code == 409 and "has passed" in refused.json()["message"]
+
+    for _ in range(2):      # the second look changes nothing
+        pending = (await c.get(APP + "/pending", headers=manager)).json()["pending"]
+        assert [p["workflow_id"] for p in pending] == [fresh]
+    seen = await status_of(c, manager, late)
+    assert (seen["status"], seen["approval"]) == ("REJECTED", None)
+    assert seen["decision"] == {"decision": "EXPIRED", "reviewer_role": None}
+    events = [r["event_type"] for r in rows(
+        clean_db, "SELECT event_type FROM audit_logs WHERE workflow_id=%s", (late,))]
+    assert events.count("APPROVAL_EXPIRED") == 1
+    assert not rows(clean_db, "SELECT * FROM purchase_orders")
+
+
+async def test_directory_lists_names_only(enabled, anon_client):
+    c = anon_client
+    seen = (await c.get(API + "/documents/directory", headers=await new(c))).json()
+    assert {"name": "CDW Corp", "status": "PREFERRED"} in seen["suppliers"]
+    assert "ShadowTech Industries" not in str(seen)              # blacklisted
+    assert {"code": "MARKETING", "department": "Marketing"} in seen["cost_centers"]
+    assert all(set(x) == {"code", "department"} for x in seen["cost_centers"])
+
+
+async def test_zero_quantity_or_price_asks_the_requester(enabled, anon_client, fakes, policies):
+    c = anon_client
+    fakes.set_llm(extracted(quantity=0, unit_price=0), llm_plan())
+    h = await new(c)
+    wf = (await submit(c, h)).json()["workflow_id"]
+    packet = (await c.get(f"{WF}/{wf}", headers=h)).json()
+    assert packet["status"] == "AWAITING_CLARIFICATION"
+    assert packet["missing_fields"] == ["quantity", "unit_price"]

@@ -188,6 +188,10 @@ class TestContradictions:
                               available_budget_usd=15000.0)
         assert contradictions(rationale, DONE, "9765.00") == []
 
+    def test_other_words_for_an_unregistered_vendor_are_not_a_contradiction(self):
+        for words in ("NOT FOUND", "not_found", "Unregistered", "UNKNOWN"):
+            assert contradictions(Synthesis(vendor_status=words), {}, None) == []
+
     def test_facts_left_out_are_not_contradictions(self):
         assert contradictions(Synthesis(claims=["x"]), DONE, "9765.00") == []
 

@@ -7,6 +7,7 @@ Approval service — durable records of approval requests and reviewer decisions
                   deciding: their role must cover the request, and it may not be their own.
   check()         the same checks without deciding anything (used by the quantity preview)
   decided()       the stored decision, used to finish a workflow after a crash
+  expire_overdue() close requests nobody decided in time (policy v2.1: auto-rejected)
   pending_for()   the reviewer inbox: open requests this reviewer may decide
 
 Every state change is recorded in audit_logs (append-only).
@@ -40,6 +41,10 @@ class NotAwaitingApprovalError(Exception):
 
 class RevisionChangedError(NotAwaitingApprovalError):
     """The request was decided and re-opened since this reviewer loaded it."""
+
+
+class ApprovalExpiredError(NotAwaitingApprovalError):
+    """The time to decide this request has passed."""
 
 
 class NotAuthorizedError(Exception):
@@ -126,7 +131,7 @@ class ApprovalService:
         if not run or run[1] != "AWAITING_APPROVAL":
             raise NotAwaitingApprovalError("Workflow is not awaiting approval")
         await cur.execute(
-            """SELECT status, required_role, expires_at FROM approval_requests
+            """SELECT status, required_role, expires_at, expires_at <= NOW() FROM approval_requests
                WHERE workflow_id=%s FOR UPDATE""", (workflow_id,),
         )
         row = await cur.fetchone()
@@ -138,6 +143,8 @@ class ApprovalService:
             raise NotAuthorizedError(reason)
         if revision is not None and revision != row[2]:
             raise RevisionChangedError(f"Workflow {workflow_id} was re-opened")
+        if row[3]:
+            raise ApprovalExpiredError(f"Approval for workflow {workflow_id} has expired")
 
     async def check(self, workflow_id: str, reviewer: dict, revision: datetime | None) -> None:
         """Raise unless this reviewer could decide this request now. Writes nothing."""
@@ -195,6 +202,37 @@ class ApprovalService:
                  "reviewer_role": reviewer["role"]},
                 actor_id=reviewer["id"],
             )
+
+    async def expire_overdue(self) -> None:
+        """
+        Close every request whose decision time has passed: EXPIRED approval, REJECTED
+        workflow, no purchase order. Called before reads, because there is no scheduler
+        (the free host sleeps). decide() refuses an expired request on its own.
+        """
+        async with get_connection() as conn, conn.transaction(), conn.cursor() as cur:
+            # SKIP LOCKED: a decision being recorded right now wins
+            await cur.execute(
+                """
+                UPDATE workflow_runs SET status = 'REJECTED', updated_at = NOW()
+                WHERE id IN (
+                    SELECT w.id FROM workflow_runs w
+                    JOIN approval_requests a ON a.workflow_id = w.id
+                    WHERE a.status = 'PENDING' AND a.expires_at <= NOW()
+                      AND w.status = 'AWAITING_APPROVAL'
+                    FOR UPDATE OF w SKIP LOCKED
+                )
+                RETURNING id
+                """
+            )
+            for (workflow_id,) in await cur.fetchall():
+                await cur.execute(
+                    "UPDATE approval_requests SET status = 'EXPIRED', decided_at = NOW() "
+                    "WHERE workflow_id = %s RETURNING required_role",
+                    (workflow_id,),
+                )
+                row = await cur.fetchone()
+                await write_audit(cur, str(workflow_id), "SYSTEM", "APPROVAL_EXPIRED",
+                                  {"required_role": row[0]})  # type: ignore[index]
 
     async def decided(self, workflow_id: str) -> dict | None:
         """Return the stored decision, or None if there is no decision yet."""

@@ -360,6 +360,7 @@ async def risk_node(state: WorkflowState) -> dict:
         policy_conflict_detected=state.get("policy_conflict_detected", False),
         tier_0_max=_settings.tier_0_max_usd,
         tier_1_max=_settings.tier_1_max_usd,
+        foreign_currency=(extracted.get("currency") or "USD").upper() != "USD",
     )
     tier, reasons = assessment.tier, list(assessment.reasons)
 
@@ -569,6 +570,41 @@ async def post_approval_node(state: WorkflowState) -> dict:
 # 9. finalize_node — assemble ProcurementDecisionPacket
 # ---------------------------------------------------------------------------
 
+def review_evidence(state: WorkflowState) -> tuple[list[PolicyCitation], VerificationReport]:
+    """The policy passages used and what was verified. Shown to a reviewer before they
+    decide, and stored in the final packet."""
+    report = state.get("verification_report") or {}
+
+    # The ACTIVE policy passages that were graded relevant (the evidence used)
+    citations = [
+        PolicyCitation(
+            doc_key=chunk["doc_key"],
+            doc_version=chunk["doc_version"],
+            section_heading=chunk.get("section_heading"),
+            page_num=chunk.get("page_num"),
+            excerpt=chunk["content"][:300],
+        )
+        for retrieval in state.get("retrieval_results") or []
+        for chunk in retrieval.get("chunks", [])
+        if chunk.get("crag_grade") == "CORRECT" and chunk.get("doc_status") == "ACTIVE"
+    ]
+
+    claims = report.get("claims") or []
+    unsupported = report.get("unsupported_claims") or []
+    verification = VerificationReport(
+        math_verified=report.get("math_ok", False),
+        budget_sufficient=report.get("budget_ok"),
+        all_citations_valid=report.get("grounding_ok", False),
+        schema_valid=report.get("schema_ok", False),
+        total_claims=len(claims),
+        supported_claims=len(claims) - len(unsupported),
+        supported_claim_ratio=report.get("supported_claim_ratio", 0.0),
+        unsupported_claims=unsupported,
+        flags=(report.get("det_flags") or []) + (report.get("grounding_flags") or []),
+    )
+    return citations, verification
+
+
 async def finalize_node(state: WorkflowState) -> dict:
     """Build the final decision packet and determine terminal status."""
 
@@ -640,35 +676,7 @@ async def finalize_node(state: WorkflowState) -> dict:
     blocked = state.get("blocked_reason")
     edited = state.get("original_quantity") is not None
 
-    # The ACTIVE policy passages that were graded relevant (the evidence used)
-    citations = [
-        PolicyCitation(
-            doc_key=chunk["doc_key"],
-            doc_version=chunk["doc_version"],
-            section_heading=chunk.get("section_heading"),
-            page_num=chunk.get("page_num"),
-            excerpt=chunk["content"][:300],
-        )
-        for retrieval in retrieval_results
-        for chunk in retrieval.get("chunks", [])
-        if chunk.get("crag_grade") == "CORRECT" and chunk.get("doc_status") == "ACTIVE"
-    ]
-
-    # What was checked, and what failed — shown to the reviewer and kept in the packet
-    claims = verification_report.get("claims") or []
-    unsupported = verification_report.get("unsupported_claims") or []
-    verification = VerificationReport(
-        math_verified=verification_report.get("math_ok", False),
-        budget_sufficient=verification_report.get("budget_ok"),
-        all_citations_valid=verification_report.get("grounding_ok", False),
-        schema_valid=verification_report.get("schema_ok", False),
-        total_claims=len(claims),
-        supported_claims=len(claims) - len(unsupported),
-        supported_claim_ratio=verification_report.get("supported_claim_ratio", 0.0),
-        unsupported_claims=unsupported,
-        flags=(verification_report.get("det_flags") or [])
-        + (verification_report.get("grounding_flags") or []),
-    )
+    citations, verification = review_evidence(state)
     if approval_decision == "REJECTED" or blocked:
         status = WorkflowStatus.REJECTED
     elif po_number:
@@ -711,7 +719,7 @@ async def finalize_node(state: WorkflowState) -> dict:
         failed_tools=failed_tools,
         policy_citations=citations,
         verification=verification,
-        rationale=" ".join(f"{c}." for c in claims) or None,
+        rationale=" ".join(f"{c}." for c in verification_report.get("claims") or []) or None,
         ers=ers,
         total_tokens=state.get("total_tokens"),
         created_at=datetime.utcnow(),

@@ -6,7 +6,8 @@ The LLM NEVER determines the risk tier.
 Tier 0 (auto-approve):    total ≤ tier_0_max AND preferred vendor AND no PII AND no conflict
 Tier 1 (manager):         total ≤ tier_1_max AND preferred/approved vendor AND no PII
                           AND no conflict (an APPROVED vendor is never Tier 0)
-Tier 2 (finance/admin):   anything else (high value, PII, bad vendor, conflict)
+Tier 2 (finance/admin):   anything else (high value, PII, bad vendor, conflict), or a
+                          foreign-currency purchase above foreign_max
 """
 
 from dataclasses import dataclass, field
@@ -34,6 +35,8 @@ class RiskEngine:
         policy_conflict_detected: bool,
         tier_0_max: float = 500.0,
         tier_1_max: float = 5000.0,
+        foreign_currency: bool = False,
+        foreign_max: float = 2000.0,
     ) -> RiskAssessment:
         """Return RiskAssessment with tier and human-readable reasons."""
         reasons: list[str] = []
@@ -52,6 +55,11 @@ class RiskEngine:
         elif total_usd > tier_0_max:
             reasons.append(f"Total ${total_usd:,.2f} exceeds Tier 0 limit ${tier_0_max:,.0f}")
 
+        # Procurement Policy v2.1 §2: multi-currency purchases above $2,000 need finance
+        foreign_over_limit = foreign_currency and total_usd > foreign_max
+        if foreign_over_limit:
+            reasons.append(f"Foreign-currency purchase exceeds ${foreign_max:,.0f}")
+
         # Tier 2: any high-risk flag
         tier2_flags = [
             not budget_sufficient,
@@ -59,6 +67,7 @@ class RiskEngine:
             policy_conflict_detected,
             vendor_status not in ("PREFERRED", "APPROVED"),
             total_usd > tier_1_max,
+            foreign_over_limit,
         ]
         if any(tier2_flags):
             return RiskAssessment(tier=RiskTier.TIER_2, reasons=reasons, required_role="FINANCE")

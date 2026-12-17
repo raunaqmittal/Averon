@@ -1,5 +1,15 @@
 .spinner { text-align: center; padding: 40px; font-size: 15px; }
 
+/* Evidence panel */
+.evtabs { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px; margin-top: 19px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+dialog .evtabs button { padding: 8px 11px; }
+.inspect { overflow-wrap: anywhere; }
+.inspect .finding { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.inspect h3 { margin: 22px 0 6px; }
+.inspect .notice { margin-top: 14px; }
+.inspect blockquote { margin: 12px 0 4px; padding: 15px; border-radius: 9px; background: var(--light); line-height: 1.65; white-space: pre-line; }
+.inspect > .more:first-of-type { margin-top: 0; }
+
 /* One request: checks, review and outcome */
 .agenttitle { display: flex; align-items: center; gap: 9px; }
 .agenttitle svg { color: var(--act); }
@@ -35,6 +45,8 @@
 .step strong { font-size: 15px; font-weight: 590; }
 .step time { margin-left: auto; color: var(--sub); font-size: 12px; }
 .live .step strong, .live time { color: var(--act); }
+.trail .pending { color: var(--sub); }
+.trail .pending .step strong { font-weight: 500; }
 .tag { font-size: 11px; font-weight: 560; padding: 2px 6px; border-radius: 4px; color: var(--sub); background: #e8eeeb; }
 .more { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 17px; }
 .more + .more { margin-top: 17px; }
@@ -43,7 +55,7 @@
 .more .trail { margin-top: 20px; }
 .more .trail p { font-size: 12.5px; margin: 3px 0 0; }
 .notice.pass { background: #e6f4ed; color: #0e5c49; }
-.packet .agenttitle { margin-top: 26px; }
+.packet > div > .bar, .review > div > .bar { margin-bottom: 16px; }
 .reviewnote { margin: 18px 0 0 2px; }
 .nextbox { display: grid; gap: 10px; margin-top: 19px; }
 .nextbox button { min-height: 43px; }
@@ -107,8 +119,8 @@
 .simplebar { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin: 20px 0; }
 .simplebar .intro { margin-bottom: 12px; }
 .filters { display: flex; gap: 6px; flex-wrap: wrap; }
-.filters button { padding: 8px 14px; border-radius: 8px; color: var(--sub); font-size: 13px; white-space: nowrap; }
-.filters button[aria-pressed=true], .filters button:hover { background: #dfefe8; color: #00594a; }
+.filters button, .evtabs button { padding: 8px 14px; border-radius: 8px; color: var(--sub); font-size: 13px; white-space: nowrap; }
+.filters button[aria-pressed=true], .filters button:hover, .evtabs button[aria-pressed=true], .evtabs button:hover { background: #dfefe8; color: #00594a; }
 .list { margin: 20px 0; border-top: 1px solid var(--line); }
 .entry {
   display: grid;
@@ -193,7 +205,7 @@
   .paused aside { order: -1; }
   .paused .trail { margin-top: 20px; }
   .paused .nextbox, .packet .nextbox { grid-template-columns: 1fr 1fr; }
-  .packet .agenttitle { margin-top: 22px; }
+  .review > div > .bar { margin-bottom: 0; }
   .review > div, .review > aside { display: contents; }
   .review .findings { order: 5; margin: 0; }
   .review .compareline, .review .rule, .review .decide, .review .tip, .review .backrole, .review .disclaimer { margin-top: 0; }
