@@ -9,6 +9,7 @@ Write a purchase in plain English. Averon extracts the details, finds the policy
 - Use made-up data only. Nothing is really bought.
 - The first visit can take a minute or two, because the free server sleeps when idle.
 - Each visitor gets a private workspace with its own budgets: 60 minutes, five requests.
+- The policies the AI follows can be read in full on the **Policies** page.
 
 ---
 
@@ -43,8 +44,8 @@ A request with missing details is sent back with questions. A blacklisted suppli
 
 | Check | Result |
 |---|---|
-| Backend tests | 510 pass, against a real PostgreSQL with the AI services faked |
-| Frontend tests | 31 unit and 30 browser tests pass |
+| Backend tests | 511 pass, against a real PostgreSQL with the AI services faked |
+| Frontend tests | 31 unit and 32 browser tests pass |
 | ProcureBench-35, real models, full run | **31 of 35** |
 | ProcureBench-35, real models, after fixes | **33 of 35** (8 cases rerun, 27 results kept) |
 | ProcureBench-35, offline (scripted AI) | 33 of 35 |
@@ -58,7 +59,7 @@ How to read the benchmark:
 
 ## Known limits
 
-- The free Groq plan allows about 50 purchases a day in total.
+- The live demo allows about 25 purchases a day for all visitors. It runs on free AI plans.
 - Price caps per hardware category are in the policy documents but not enforced, because a request has no category.
 - The benchmark has no false claims in it, so it does not show how often the second AI would catch one.
 - Orders cannot be cancelled, and reserved budget is never released.

@@ -488,3 +488,16 @@ async def test_documents_are_listed_as_metadata_only(app, policies, client):
     # No document text, file path or hash
     for hidden in ("Preferred Vendor Program", "file_path", "source_hash", "policies"):
         assert hidden not in resp.text
+
+
+async def test_a_policy_document_can_be_read_in_full(app, policies, client):
+    async def read(path: str):
+        return await client.get(f"/api/v1/documents/{path}/text", headers=auth("REQUESTER"))
+
+    policy = (await read("procurement_policy/v2.1")).json()["sections"]
+    assert policy[0].startswith("Procurement Policy") and policy[-1].startswith("8. Audit")
+    assert any("Manager must approve within 48 hours" in section for section in policy)
+
+    vendors = "".join((await read("preferred_vendors/v1.0")).json()["sections"])
+    assert "CDW Corp" in vendors and "@" not in vendors          # contact details stay hidden
+    assert (await read("procurement_policy/v9")).status_code == 404

@@ -243,3 +243,18 @@ dialog .evtabs button { padding: 8px 11px; }
 @media (max-width: 365px) {
   .statgrid aside { padding: 17px; }
 }
+
+/* Full text of a policy */
+dialog:has(.policytext) { width: min(860px, calc(100vw - 26px)); }
+dialog:has(.policytext) > .bar { position: sticky; top: -25px; background: var(--paper); margin-top: -25px; padding: 25px 0 12px; }
+.policytext .notice { margin: 4px 0 12px; }
+.policytext .notice p { margin: 3px 0 0; }
+.policytext section { padding: 18px 0; border-top: 1px solid var(--line); }
+.policytext section:first-of-type { border: 0; padding-top: 8px; }
+.policytext h4 { margin: 16px 0 0; font-size: 14px; font-weight: 600; }
+.policytext section p { margin: 8px 0 0; }
+.policytext .item { margin-top: 4px; padding-left: 13px; text-indent: -13px; }
+.tablebox { overflow-x: auto; margin-top: 12px; }
+.policytext table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.policytext th, .policytext td { padding: 8px 12px 8px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.policytext th { font-weight: 600; white-space: nowrap; }

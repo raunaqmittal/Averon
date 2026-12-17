@@ -15,7 +15,7 @@ Averon checks purchase requests. An employee writes what they want to buy. An AI
 ## 2. Before you present
 
 - Open [averon-7vl.pages.dev](https://averon-7vl.pages.dev) about five minutes early. The free server sleeps after 15 minutes without use and needs time to wake up.
-- Keep the AI allowance free. The free Groq plan covers about 50 purchases a day, shared with any benchmark run.
+- Keep the AI allowance free. The live demo allows about 25 purchases a day, shared by all visitors.
 - No key is needed. Each session lasts 60 minutes and allows five requests and two quantity changes.
 - Every session has its own budgets, so earlier demos cannot use up the money.
 - Have the offline backup ready (section 4).
@@ -34,7 +34,7 @@ Results come from real models and live exchange rates, so wording and converted 
 
 1. Press **Run purchase checks** and point out the live steps.
 2. The total is $1,200, which is over $500, so a manager must decide. No order exists yet.
-3. Open the evidence panel: checks, verified claims, policy sources and timeline.
+3. Open the evidence panel: checks, verified claims, policy sources and timeline. To prove a source is real, open **Policies → Procurement Policy v2.1 → View document** and show the same rule.
 4. Choose **Review as Manager**. The same request stays open.
 5. Change the quantity to 2. The server shows the new total, $800.
 6. Approve. The checks run again and one $800 order is created.
@@ -89,7 +89,7 @@ This prints a **scripted simulation** for use when there is no internet. Its sco
 | Orders wrongly created or withheld | 0 of 35 | Before and after the fixes |
 | Benchmark, offline | 33 of 35 | AI answers are scripted, so it tests the code only |
 | Claims confirmed by the second AI | 119 of 128 | Most of the other 9 look correct on reading, so the checker is strict |
-| Automated tests | 510 backend, 31 frontend, 30 browser | AI services are faked |
+| Automated tests | 511 backend, 31 frontend, 32 browser | AI services are faked |
 
 **Verification ablation (offline).** Three faults were planted in real workflows:
 

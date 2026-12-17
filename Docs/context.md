@@ -12,6 +12,7 @@ This page only says where to look, so that each fact is kept in one place.
 | How to present it | [demo_walkthrough.md](demo_walkthrough.md) |
 | How it is hosted | [deployment.md](deployment.md) |
 | What was built and tested, and open issues | [progress.md](progress.md) |
+| The research done before building | [Gemini research report.md](<Gemini research report.md>) |
 | How the visitor experience was designed | [evaluator_ux_review.md](evaluator_ux_review.md) |
 | The web app | [frontend/README.md](../frontend/README.md) |
 | The policies the agent reads | [data/policies/](../data/policies/) |

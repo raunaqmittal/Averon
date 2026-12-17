@@ -12,7 +12,7 @@ The Averon web app: React 18, TypeScript and Vite, with plain CSS. It has no rou
 | Request page | One page from the first check to the outcome: live steps, review, decision, and an evidence panel (checks, verification, sources, timeline) |
 | Approval inbox | Requests the current role may decide |
 | Statistics | Counts by status and tier, average score and time |
-| Policies | The policy documents the agent uses |
+| Policies | The policy documents the agent uses, with their full text |
 | About | The welcome information on one page, for every role. Opens from the menu or the logo. |
 | Staff sign-in | For users with an API key |
 
@@ -38,7 +38,7 @@ npm run build      # type check and production build into dist/
 
 ```bash
 npm test           # 31 unit tests: API client and display helpers
-npm run test:e2e   # 30 browser tests: 20 desktop, 10 phone
+npm run test:e2e   # 32 browser tests: 21 desktop, 11 phone
 ```
 
 The browser tests run the real app with faked AI. They need an installed Chrome and the local test database (see the [main README](../README.md)).

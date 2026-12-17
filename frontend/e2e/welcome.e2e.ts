@@ -81,3 +81,19 @@ test("the account menu starts a fresh demo at the editor", async ({ page }) => {
   await expect(page.locator(".entry")).toHaveCount(0);
   await expect(page.locator(".emptybox")).toBeVisible();
 });
+
+test("a policy can be read in full", async ({ page }) => {
+  await skipWelcome({ page });
+  await page.goto("/#/policies");
+  await button(page, "Start private demo").click();
+  const dialog = page.getByRole("dialog");
+  await page.locator(".entry", { hasText: "v1.8" }).click();
+  await dialog.getByRole("button", { name: "View document" }).click();
+  await expect(dialog.getByText("Sample policy for this demo")).toBeVisible();
+  await expect(dialog.getByText("No longer in force")).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "1. Purpose" })).toBeVisible();
+  await expect(dialog.getByRole("cell", { name: "Tier 1 max" })).toBeVisible();
+  await fits(page);
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await expect(dialog.getByText("Indexed passages")).toBeVisible();
+});

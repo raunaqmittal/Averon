@@ -82,6 +82,8 @@ The demo works only when `DEMO_ENABLED` is `true` **and** all three caps are abo
 | `DEMO_PROVIDER_CALLS_PER_DAY` | `200` | AI calls per day |
 | `DEMO_PROVIDER_TOKENS_PER_DAY` | `300000` | Tokens per day |
 
+Session limits have defaults in [config.py](../src/averon/config.py): 60 minutes, five requests and two quantity changes per demo, and 30 new demos an hour per network address (60 in total). New demos stop after 1,000 stored sessions.
+
 ---
 
 ## 3. Web app (Cloudflare Pages)
@@ -112,7 +114,7 @@ Then open the web app and submit one example.
 
 | Service | Limit | Effect |
 |---|---|---|
-| Groq | 100 requests a day for the fast model | About 50 purchases a day, including benchmark runs |
+| Groq | 100 requests a day for the fast model | About 50 purchases a day, including benchmark runs. The demo caps above stop visitors at about 28. |
 | Render | 512 MB memory, sleeps after 15 minutes | The first visit waits for a cold start, up to about two minutes |
 | Neon | Limited storage, sleeps when idle | A short extra delay |
 | Gemini | Free-plan data may be used for training | Use made-up data only |
@@ -125,6 +127,7 @@ Memory peaked at 256 MiB in a local load test without AI calls. Memory during AI
 |---|---|
 | "The public demo is switched off" | `DEMO_ENABLED` is not `true`, or a cap is zero |
 | The web app cannot reach the API | The API is waking up, or `CORS_ALLOWED_ORIGINS` does not match the web app's address |
+| "Demo session creation limit reached" | Too many new demos in the last hour. Wait, or raise `DEMO_SESSIONS_PER_SOURCE_HOUR`. |
 | Every sign-in fails | Migration 005 is missing |
 | Purchases fail or ask you to wait | The daily Groq allowance or a demo cap is used up |
 | Every small purchase needs a manager | Policies are not loaded, or the Gemini checker is unavailable |

@@ -39,7 +39,7 @@ Never trade essential security, validation, reliability or test coverage for few
 | Layer | Technology | Current Implementation Status |
 |---|---|---|
 | Language | Python 3.13.6 · uv 0.11.6 | Active (`src/averon/` src-layout) |
-| Backend | FastAPI + Uvicorn | `health`, `demo` (public session, role switch), `workflows` (list, stats, status, trace, evidence), `approvals` (inbox, preview, approve, reject), `documents` (list, directory). Status/results read from `workflow_runs`; the trace returns only allow-listed fields and never stored exception text |
+| Backend | FastAPI + Uvicorn | `health`, `demo` (public session, role switch), `workflows` (list, stats, status, trace, evidence), `approvals` (inbox, preview, approve, reject), `documents` (list, directory, text). Status/results read from `workflow_runs`; the trace returns only allow-listed fields and never stored exception text |
 | Agent Orchestration | LangGraph 1.x | Working end to end (`state.py`, `nodes.py`, `graph.py`, `runner.py`); Postgres checkpointer attached via `app.state.graph` |
 | Tracing & Observability | LangSmith | Wired in `src/averon/llm/gateway.py` via conditional `@traceable` (`LANGSMITH_TRACING=true`) |
 | LLM Routing | LiteLLM SDK | Implemented in `LLMGateway` (Groq primary/fallback, Gemini verifier, retry/backoff) |
@@ -47,7 +47,7 @@ Never trade essential security, validation, reliability or test coverage for few
 | RAG | `pgvector` HNSW + `tsvector` GIN, SQL RRF, CRAG grading | Implemented in `src/averon/retrieval/` (`parser`, `chunker`, `embedder`, `store`, `crag`) |
 | Auth | Bearer token | Staff: API key per user. Visitors: short-lived demo session token with private budgets (`db/demo.py`). Both SHA-256 hashed; roles REQUESTER / MANAGER / FINANCE / ADMIN; `current_user` / `reviewer` in `api/middleware.py` on every business route; reviewer authority checked in `ApprovalService.decide()` |
 | Evaluation | ProcureBench-35 + ablations | Offline (scripted LLM, network guard): 33/35. Real models (`run_eval.py --api-url`, 2026-12-17): 31/35 in the full run, 33/35 after fixes. Reports go to `evals/reports/` (git-ignored) |
-| Frontend | React 18 + TypeScript + Vite 7 | `frontend/`: no sign-in needed for visitors, welcome screens once per tab, About page, one page per request from checks to outcome, evidence panel, inbox, statistics, policies. Plain CSS, hash URLs (no router). 31 Vitest and 30 Playwright tests |
+| Frontend | React 18 + TypeScript + Vite 7 | `frontend/`: no sign-in needed for visitors, welcome screens once per tab, About page, one page per request from checks to outcome, evidence panel, inbox, statistics, policies. Plain CSS, hash URLs (no router). 31 Vitest and 32 Playwright tests |
 | Packaging | `uv` + `pyproject.toml` | Active (`src` layout) |
 
 ## LLM Models (never hardcode — use `settings.llm_tier_*`)
@@ -122,16 +122,16 @@ Employee submits a natural-language purchase request. The agent:
 2. **Tier 2 HITL + Edit:** 20 EuroMetric SaaS seats at €450 (PII flag) → pauses, Finance edits qty to 15, deterministic recalculation at the recorded FX rate, one PO
 3. **Multi-Fault Rejection:** ShadowAI Labs retainer ($3,200), unregistered vendor + tight budget ($50 avail) → Tier 2 pause, human rejects, zero PO created
 
-## Status (2026-12-17)
+## Status (2026-12-18)
 
 Features are complete and frozen: only tests, fixes and documentation from here. The app is deployed (`https://averon-7vl.pages.dev`, API `https://averon-api-dxgg.onrender.com`). History, evidence and open issues: `Docs/progress.md`.
 
-**Verified locally** (pgvector Postgres; LLM, embeddings and FX faked): 510 backend, 31 Vitest and 30 Playwright tests; `ruff` clean; `mypy` 0 errors.
+**Verified locally** (pgvector Postgres; LLM, embeddings and FX faked): 511 backend, 31 Vitest and 32 Playwright tests; `ruff` clean; `mypy` 0 errors.
 
 **Keep in mind:**
 - Real-model score: 31/35 in the full run; 33/35 after fixes (8 cases rerun, 27 results kept). PB-29 and PB-34 are documented mismatches. The prompts were tuned on these cases, so 33/35 is not independent.
 - The benchmark contains no false claims, so it does not show how often the verifier catches one.
-- Groq's free plan allows 100 requests a day for the fast model; a purchase uses 2. Benchmark runs and the live site share it.
+- Groq's free plan allows 100 requests a day for the fast model; a purchase uses 2. Benchmark runs and the live site share it. The shared demo caps stop visitors at about 28 purchases a day.
 - When `EMBEDDING_MODEL` changes, clear the corpus and ingest again. Never mix old and new vectors (`Docs/deployment.md`).
 - Hardware category price caps are not enforced (a request has no item category).
 - Tests must never reach an external service. `evals/network_guard.py` fails a test on any outside connection, even a swallowed one. It does not cover subprocesses or native libraries.

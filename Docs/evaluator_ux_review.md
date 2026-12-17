@@ -1,5 +1,7 @@
 # Averon evaluator experience and API review
 
+> **This is the plan, written before the work.** It was carried out in Phases 1 to 4, so "today" below means the old version of the site. For the result, see [progress.md](progress.md).
+
 17 December 2026 · Source revision `b647a23` · Confirmed experience goals · Proposed design and delivery plan
 
 **The evaluator should be able to open one link, understand a real procurement decision and inspect the evidence without help.** Today the link opens a password field. Even after sign-in, the most convincing evidence of the agent's work stays inside the API response.

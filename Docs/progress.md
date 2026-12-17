@@ -1,6 +1,45 @@
 # Averon — Implementation Progress
 
-> Last updated: 2026-12-17
+> Last updated: 2026-12-18
+
+## Current status
+
+**The project is complete and deployed:** [web app](https://averon-7vl.pages.dev), API on Render, database on Neon.
+
+| Check | Result |
+|---|---|
+| Backend tests | 511 pass. `ruff` and `mypy` are clean. |
+| Frontend tests | 31 unit and 32 browser tests pass |
+| Benchmark, real models | 31 of 35 in the full run, 33 of 35 after fixes (8 cases rerun) |
+| Benchmark, offline | 33 of 35 |
+| Manual test, local site | Done by the author (2026-12-17) |
+| Manual test, live site and phone | Not recorded yet |
+
+### Known limits
+
+**Usage**
+- Groq's free plan covers about 50 purchases a day. The shared demo cap of 200 AI calls a day stops visitors at about 28.
+- The cap can be reached during a run. That purchase then fails, and no order is created for it.
+- Demo sessions are never deleted. New demos stop after 1,000 stored sessions until old ones are removed by hand.
+- Visitors may share one network address behind the hosting proxy, so the limit on new demos may apply to all of them together. Not confirmed on the live site.
+
+**Rules**
+- Price caps per hardware category are not enforced, because a request has no category.
+- A policy conflict is found by exact text: "v1.8" is caught, "the old policy" is not.
+- Policy questions are not answered (PB-34), and attachments are not read.
+- Orders cannot be cancelled, and reserved budget is never released.
+
+**Verification**
+- The benchmark has no false claims, so it does not show how often the second AI would catch one.
+- The execution score counts a fallback exchange rate as a normal success.
+
+**Operations**
+- Staff API keys have no rotation or expiry, and failed key attempts are not limited.
+- Restart recovery assumes one running API process, which is how it is deployed.
+- The text of staff requests is kept in the audit log. Use made-up data only.
+- Policies are loaded with a script, not through the app. Notifications are not implemented.
+
+The sections below are the history, in order for each stage. They describe the state on their own date, so older test counts and "not deployed" notes are no longer current.
 
 ---
 
@@ -160,7 +199,7 @@ Features are frozen. Only tests and fixes from here.
 
 ### Browser tests
 
-`cd frontend; npm run test:e2e` runs 21 Playwright tests (15 desktop, 6 phone) against the real app with faked AI ([evals/e2e_server.py](../evals/e2e_server.py)). They need the local test Postgres and an installed Chrome. CI has a `browser-tests` job for them; it has not run on GitHub yet. `@playwright/test` is a development-only dependency.
+`cd frontend; npm run test:e2e` ran 21 Playwright tests at this stage (15 desktop, 6 phone) against the real app with faked AI ([evals/e2e_server.py](../evals/e2e_server.py)). They need the local test Postgres and an installed Chrome. CI has a `browser-tests` job for them; it has not run on GitHub yet. `@playwright/test` is a development-only dependency.
 
 ### Accessibility (automated and keyboard)
 
@@ -199,17 +238,21 @@ Across all current results, 119 of 128 claims were confirmed. The two new unconf
 
 Added on request after the feature freeze. The site opens with five welcome slides, once per browser tab and again after a demo is ended. An About page with the same text is in the menu for every role, and the Averon logo opens it. The text lives in one list in `AboutPage.tsx`. The server wake-up starts behind the welcome. The account menu offers Switch role and Demo mode controls, which can start a new demo or end it. A new demo is created before the old one is ended, so a refused start loses nothing. Nine browser tests were added (30 in total, all passing). Checked at 1366, 768, 390 and 360 px. No API or database change.
 
+### Policy text on the Policies page (2026-12-18)
+
+`GET /api/v1/documents/{doc_key}/{version}/text` returns the stored sections of one policy, the same text the agent searches. It needs a session like every other route. E-mail addresses in the supplier list are hidden on the server. The page marks the text as a sample policy, and a superseded version as no longer in force. No database change. Now 511 backend and 32 browser tests.
+
 ### Still to do
 
-Manual test on the deployed site and a phone, and a screen reader check.
+Manual test on the deployed site and a phone.
 
 ---
 
 ## Earlier hardening roadmap and deployment history
 
-The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap is fixing this, one step at a time, with tests against a real Postgres.
+The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap fixed this, one step at a time, with tests against a real Postgres.
 
-### Verified now (2026-12-15)
+### Verified on 2026-12-15
 
 ```
 uv run pytest tests/ -q                           ✅  465 passed  (154 unit · 28 integration · 172 workflow · 111 security)
@@ -221,7 +264,7 @@ Integration, workflow and security tests run the real app, graph, checkpointer, 
 
 A network guard (`evals/network_guard.py`, installed by `tests/conftest.py` and by the offline eval scripts) allows connections to this machine only. It blocks name lookups, Python socket connects and the Windows proactor path, and fails the test on any attempt — including one the application swallowed. It is not a full sandbox: subprocesses and native libraries that open connections without Python sockets are not covered (here only the Postgres driver, which the local-only database check covers). Verified on Windows and on Linux (GitHub Actions run #16).
 
-**Not verified:** any real LLM call, anything on Neon, the deployed stack, the frontend against the new API.
+**Not verified at that time:** any real LLM call, anything on Neon, the deployed stack, the frontend against the new API.
 
 ### Completed steps
 
@@ -326,44 +369,9 @@ Run with `uv run python evals/run_eval.py` and `uv run python evals/ablations.py
 - **Only a `PREFERRED` vendor can be auto-approved.** An `APPROVED` vendor at or under $500 is now Tier 1 (manager), as Procurement Policy v2.1 §2 says; `Project_Requirements.md` and `budget_guide.md` were corrected to match.
 - **The vendor registry comes from `data/policies/preferred_vendors.csv`.** Edit that file, then re-run `seed_db.py` and `ingest.py`. ShadowAI Labs is intentionally not listed (Scenario 3: unregistered vendor); the file now has 11 vendors.
 
-### Open issues (verified 2026-12-15)
+### Open issues
 
-| Severity | Issue | Roadmap step |
-|---|---|---|
-| 🔴 | Migrations `002_persistence.sql` and `003_auth.sql` are not applied to Neon, and no users are seeded there. | 16 (before deploy) |
-| 🟠 | The rebuilt frontend (Step 14) has been built and its API client unit-tested (22 Vitest tests), but it has never been run against a live backend: page rendering, navigation and polling are unverified by any test. | 14 / 16 |
-| 🟡 | Frontend tooling is Vite 7.3.8 and Vitest 4.1.12 (`npm audit`: 0 vulnerabilities). npm 10.9.3 crashes with an internal error when ADDING Vitest 4 to the lockfile, so the lockfile was written once with npm 11.21.3; `npm ci` and `npm install` from that lockfile work with npm 10.9.3. A future dependency change may hit the same npm bug. | not scheduled |
-| 🟠 | Retrieval is tested with word-hash embeddings and a scripted grader only (also in the Step 11 ablation): real embedding quality and real CRAG grades are unmeasured. The HNSW index exists but the search SQL ranks every chunk, so Postgres will not use it until the query is restructured (irrelevant at ~60 chunks). | 16 |
-| 🟠 | The conflict rule matches text exactly: a request amount that happens to appear only in a superseded document (not a threshold) would also be flagged, and a reworded reference ("the old policy") is not caught. | not scheduled |
-| 🟠 | The guard model's real reply format is unverified. Replies are read conservatively (`BENIGN`/`SAFE` or a score below 0.5 = clean; anything not understood = unscreened → human review), so a format mismatch would send every small purchase to a human rather than let anything through. | 16 |
-| 🟠 | `max_tokens_per_workflow` is configured but unused. The rate limit is checked before the idempotency key, so a retry at the limit gets 429 instead of the original workflow. | not scheduled |
-| 🟠 | Verification has only been exercised with a scripted LLM (also in the Step 11 ablation). How often a real model writes unsupported claims, or how often the real verifier is unavailable (each sends a small purchase to a human), is unmeasured. | 16 |
-| 🟠 | No API-key management: keys are created only by `seed_db.py` (minimum 32 characters, enforced by `new_key_hash()`); there is no rotation, expiry or revocation endpoint (deactivate a user in SQL). No lockout or throttling of failed key attempts. | not scheduled |
-| 🟠 | ProcureBench has three documented offline failures: PB-28 (a quantity of 0 is not treated as missing — rejected by the math check instead of a clarification), PB-29 (`CDW Corp UK division` is not a registered name → Tier 2; no alias added on purpose), PB-34 (no policy-question answering). | not scheduled |
-| 🟠 | **Zero quantity is rejected, not clarified (PB-28).** The extractor only treats an absent quantity as missing, so a quantity of 0 runs on and ends `REJECTED` by the math check. No PO is created, but the requester gets a rejection instead of a question. | not scheduled |
-| 🟠 | **Hardware cap schedule is not enforced.** The request has no item category, so the per-category caps and the "Tier 1 minimum" / "over cap → Tier 2" rules in `hardware_cap_schedule.md` cannot be applied. A monitor under $500 from a preferred vendor is auto-approved, and a $3,200 laptop (cap $3,000) is Tier 1 instead of Tier 2 (PB-23 expects Tier 1). | not scheduled |
-| 🟠 | **Multi-currency purchases over $2,000 are not sent to Tier 2.** Procurement Policy v2.1 §2 requires it; the risk engine takes no currency input, so a foreign-currency purchase between $2,000 and $5,000 from a registered vendor needs only a manager. PB-29's Tier 1 expectation conflicts with this rule. | not scheduled |
-| 🟠 | ProcureBench and the ablations have run offline only; the `--api-url` mode of `run_eval.py` is written but not exercised. ERS cannot be checked for workflows paused for approval (no API field). | 13 / 16 |
-| 🟡 | `evals/reports/*.json` is git-ignored, so the generated reports are local files. `enterprise_vendors.max_auto_usd` is stored but not used by the risk engine. | not scheduled |
-| 🟡 | The CI benchmark gate runs `run_eval.py` only; `ablations.py` is not run in CI (about three minutes; one path is covered by a test). | not scheduled |
-| 🟡 | `tools/notifier.py` is a stub, and documents can only be ingested with `scripts/ingest.py` (no upload route). The trace shows a tool's failure message only if it matches the allow-list in `workflow_store.py`; a test produces every real tool message, so a reworded one fails that test. A new tool or audit event shows no details in the trace until it is added to the field allow-lists there. The requester's detail packet can still show the available budget amount in a verification flag. | not scheduled |
-| 🟡 | Frontend limits: the user's role is detected by probing the reviewer inbox (no "who am I" endpoint), so the UI cannot show the e-mail or tell manager from finance; a clarification cannot be answered in place (submit a new request); the API key lives in `sessionStorage` for the tab's lifetime. | not scheduled |
-| 🟡 | Budget reservations are never released or converted to spend (no PO cancel/fulfil flow). | not scheduled |
-| 🟠 | **Approval expiry is not enforced.** `expires_at` (48 hours) is stored and shown in the reviewer inbox, but a request can still be approved after it, the inbox does not hide it, and nothing sets `EXPIRED`. Procurement Policy v2.1 §2 says such a request is auto-rejected. The PO step still re-checks budget and vendor status, so the gap is a late approval, not an unchecked purchase. | not scheduled |
-| 🟡 | Token count excludes the grounding verifier call. Each workflow now makes up to six LLM calls (guard, extraction, plan, grading, synthesis, verification). | 16 |
-| 🟡 | `recover_runs()` assumes a single app instance (correct for Render's one worker). | not scheduled |
-| 🟠 | **Neon holds no policy documents yet** (preflight 2026-12-16: 0 documents, 0 chunks), so there are no old `text-embedding-004` vectors to clear — a plain `ingest.py` run with `gemini-embedding-001` is enough. The clear-then-ingest procedure in `Docs/deployment.md` applies to any later model change. | 16 |
-| 🟠 | The new model defaults (`gemini/gemini-3.5-flash-lite` for the verifier, `gemini-embedding-001` for embeddings) were checked against Google's documentation only; no call has been made. `gemini-embedding-001` has an official earliest shutdown date of 14 May 2028 on Google's deprecation page, with `gemini-embedding-2` named as its successor; moving to it later means another full clear and re-ingestion of the policy corpus. All model names were exercised by real calls on 2026-12-16. | — |
-| 🟠 | Cold start: with a 0.1 CPU limit the production container took about 110 s to answer `/health` locally (9 s with no CPU limit). The frontend warm-up banner gives up after 60 s. Render's shared CPU may behave differently. | 16 |
-| 🟡 | `data/policies/` is not in the Docker image, so `seed_db.py` and `ingest.py` must be run from a developer machine against Neon. | — |
-| 🟡 | The raw request text is stored in `audit_logs` — acceptable for synthetic data only. | — |
-
-### Remaining steps
-
-| Step | Work |
-|---|---|
-| 16 | Deploy, smoke test, live ProcureBench |
-| 17 | Final documentation pass |
+Moved to [Known limits](#known-limits) at the top of this page. Roadmap Steps 16 (deployment and real-model benchmark) and 17 (final documentation) are complete.
 
 ### How to run the tests
 
@@ -675,7 +683,7 @@ uv run pytest tests/unit/ -v                    ✅  92 passed (every external s
 uv run mypy src/averon/ --ignore-missing-imports ❌  14 errors across 5 files
 ```
 
-These numbers are kept for the record. The current snapshot and the open issue list are at the top of this file.
+These numbers are kept for the record. The current results and known limits are at the top of this file.
 
 ---
 

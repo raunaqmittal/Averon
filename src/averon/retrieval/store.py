@@ -313,6 +313,21 @@ class HybridSearchStore:
                 found[term] = {row[0] for row in await cur.fetchall()}
         return found
 
+    async def document_text(self, doc_key: str, version: str) -> list[str]:
+        """The stored sections of one policy document, in order. E-mail addresses are hidden."""
+        async with get_connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT dc.content FROM document_chunks dc
+                JOIN knowledge_documents kd ON kd.id = dc.document_id
+                WHERE kd.doc_key = %s AND kd.version = %s
+                ORDER BY dc.chunk_index
+                """,
+                (doc_key, version),
+            )
+            rows = await cur.fetchall()
+        return [re.sub(r"\S+@\S+", "(hidden)", row[0]) for row in rows]
+
     async def list_documents(self) -> list[dict]:
         """Metadata of every policy document (no text, no file paths), newest version first."""
         async with get_connection() as conn, conn.cursor() as cur:

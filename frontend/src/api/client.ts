@@ -375,6 +375,11 @@ export async function listDocuments() {
   return (await get<{ documents: PolicyDocument[] }>("/api/v1/documents")).documents;
 }
 
+/** The stored sections of one policy, as the agent searches them. */
+export async function readDocument(doc: PolicyDocument) {
+  return (await get<{ sections: string[] }>(`/api/v1/documents/${doc.doc_key}/${doc.version}/text`)).sections;
+}
+
 /** Names a requester can use. No contact details or balances. */
 export interface Directory {
   suppliers: { name: string; status: string }[];

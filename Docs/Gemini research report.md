@@ -1,5 +1,7 @@
 # **Production-Ready Agentic AI Business Workflow System: Technical Research Report and Implementation Blueprint**
 
+> **Background research from before the project was built.** Its plans and tool choices differ from the final system in places. For what was built, see the [README](../README.md).
+
 ## **1\. Executive Summary**
 
 To build a technically rigorous, genuinely useful, and demonstrable production-oriented agentic AI service within zero-cost infrastructure constraints, a solo developer should build **ProcureGuard Ops**—an agentic **Procurement and Vendor Approval Operations** workflow service. Rather than building an unconstrained general-purpose chatbot or an unstable multi-agent swarm, ProcureGuard Ops implements a **bounded, stateful Modular Monolith** powered by **FastAPI**, **LangGraph 1.x**, **LiteLLM**, **Neon Serverless PostgreSQL** (unifying relational state, pgvector hybrid retrieval, and durable execution checkpoints), **Streamlit**, and **Langfuse**. The service ingests natural-language employee purchase and vendor onboarding requests, decomposes them into dependency-aware execution steps, retrieves versioned enterprise procurement and IT security policies, executes external API and database tools, verifies numerical and factual claims deterministically and cross-model, enforces risk-tiered **Human-in-the-Loop (HITL)** approval gates via durable checkpoints, and emits strictly typed **Pydantic v2** decision packets.  
