@@ -34,6 +34,7 @@ export default function App() {
   const [{ page, id }, setRoute] = useState(route);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [guide, setGuide] = useState(() => sessionStorage.getItem("averon_guide") !== "off");
+  const [cleared, setCleared] = useState(0); // remounts the editor when its draft is removed
   const [reuse, setReuse] = useState(""); // text of a request being corrected
   const [directory, setDirectory] = useState<Directory | null>(null);
   const home = useCallback(() => {
@@ -171,7 +172,7 @@ export default function App() {
             {(ready === false || message) && <button className="quiet" onClick={() => session.reset("")}>Forget this login</button>}
           </> : active === "new" ? <>
             <Progress step={0}>{usage}</Progress>
-            <SubmitPage key={staffId ?? "demo"} staffId={staffId} guide={guide} hideGuide={toggleGuide}
+            <SubmitPage key={`${staffId ?? "demo"}${cleared}`} staffId={staffId} guide={guide} hideGuide={toggleGuide}
               busy={busy} onSubmit={submit} exhausted={runs === 0} canSubmit={user?.can_submit ?? true}
               onRequester={() => select("REQUESTER", "new")} onHistory={() => navigate("requests")}
               notice={notice} reuse={reuse} onReused={() => setReuse("")}
@@ -259,7 +260,10 @@ export default function App() {
           <button className="quiet" onClick={close}>Cancel</button>
           <button className="primary" onClick={async () => {
             close();
-            if (await session.signOut()) sessionStorage.removeItem(draftKey(staffId));
+            if (await session.signOut()) {
+              sessionStorage.removeItem(draftKey(staffId));
+              setCleared(cleared + 1);
+            }
           }}>{demo ? "End demo" : "Sign out"}</button>
         </div>
       </Dialog>}

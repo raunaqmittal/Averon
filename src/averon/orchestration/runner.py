@@ -56,6 +56,23 @@ async def _sync(graph, workflow_id: str) -> dict:  # noqa: ANN001
     return state.values
 
 
+async def _failed(graph, workflow_id: str, reason: str) -> bool:  # noqa: ANN001
+    """
+    The graph stopped with an error. If the order was already committed, finish from the last
+    checkpoint instead: creating an order is idempotent, so this cannot buy twice.
+    Returns True if the workflow is recorded as failed.
+    """
+    if await store.has_order(workflow_id):
+        try:
+            async with execution_scope(workflow_id):
+                await graph.ainvoke(None, config=_config(workflow_id))
+            return False
+        except Exception:
+            logger.exception("Could not finish after the order", extra={"workflow_id": workflow_id})
+    await store.mark_failed(workflow_id, reason)
+    return True
+
+
 async def run_workflow(graph, workflow_id: str, request_text: str, department: str | None) -> None:  # noqa: ANN001
     """Run a new workflow until it ends or pauses for approval, then record the outcome."""
     initial_state: WorkflowState = {
@@ -97,8 +114,8 @@ async def run_workflow(graph, workflow_id: str, request_text: str, department: s
             await graph.ainvoke(initial_state, config=_config(workflow_id))
     except Exception as exc:
         logger.exception("Workflow run failed", extra={"workflow_id": workflow_id})
-        await store.mark_failed(workflow_id, f"{type(exc).__name__}: {exc}")
-        return
+        if await _failed(graph, workflow_id, f"{type(exc).__name__}: {exc}"):
+            return
 
     await _sync(graph, workflow_id)
 
@@ -163,30 +180,41 @@ async def apply_decision(graph, workflow_id: str, decision: dict, reviewer: dict
             await resume_with_decision(graph, workflow_id, decision)
     except Exception as exc:
         logger.exception("Resume after approval failed", extra={"workflow_id": workflow_id})
-        await store.mark_failed(workflow_id, f"{type(exc).__name__}: {exc}")
-        raise
+        if await _failed(graph, workflow_id, f"{type(exc).__name__}: {exc}"):
+            raise
 
     return await _sync(graph, workflow_id)
+
+
+def _already_applied(decision: dict, values: dict) -> bool:
+    """True if this edit ran, raised the tier and paused again before that was recorded.
+    Applying it a second time would approve an amount its reviewer may not approve."""
+    edit = values.get("last_edit") or {}
+    return (decision["decision"] == "EDITED" and bool(edit.get("reapproval_required"))
+            and (decision["edited_args"] or {}).get("quantity") == edit.get("to_quantity"))
 
 
 async def recover_runs(graph) -> None:  # noqa: ANN001
     """
     Repair workflows a crash left as RUNNING, using the checkpoint as the truth:
-      - decision recorded but graph still paused → apply the decision now
+      - decision recorded but graph still paused → apply the decision now, unless it is the
+        edit that caused this pause (then record the new pause)
       - graph already ended or paused            → record that outcome
-      - graph stopped mid-run                    → mark FAILED (requester resubmits)
+      - graph stopped mid-run                    → finish it if the order exists, else FAILED
     """
     for workflow_id in await store.running_ids():
         state = await graph.aget_state(_config(workflow_id))
         paused = APPROVAL_NODE in state.next
         decision = await _approvals.decided(workflow_id) if paused else None
 
-        if decision:
+        if decision and not _already_applied(decision, state.values):
             async with execution_scope(workflow_id):
                 await resume_with_decision(graph, workflow_id, decision)
             await _sync(graph, workflow_id)
         elif paused or state.values.get("terminal_status"):
             await _sync(graph, workflow_id)
         else:
-            await store.mark_failed(workflow_id, "Interrupted by a restart before it finished")
+            reason = "Interrupted by a restart before it finished"
+            if not await _failed(graph, workflow_id, reason):
+                await _sync(graph, workflow_id)
         logger.warning("Recovered unfinished workflow", extra={"workflow_id": workflow_id})

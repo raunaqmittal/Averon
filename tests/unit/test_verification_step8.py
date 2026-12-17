@@ -10,7 +10,7 @@ import pytest
 from averon.llm.gateway import GatewayError
 from averon.schemas.request import ExtractedRequest
 from averon.verification.deterministic import DeterministicVerifier
-from averon.verification.grounding import GroundingVerifier, _extract_claims_from_summary
+from averon.verification.grounding import GroundingVerifier
 from averon.verification.synthesis import Synthesis, Synthesizer, contradictions
 from tests.conftest import FakeGateway
 
@@ -113,7 +113,7 @@ def test_extracted_request_accepts_stated_total():
 # Grounding verifier — fails closed
 # ---------------------------------------------------------------------------
 
-CLAIMS = "Vendor CDW Corp has status PREFERRED\nThe total is 380.00 USD\nBudget is sufficient"
+CLAIMS = ["Vendor CDW Corp has status PREFERRED", "The total is 380.00 USD", "Budget is sufficient"]
 
 
 def _verifier(reply) -> tuple[GroundingVerifier, FakeGateway]:
@@ -122,12 +122,13 @@ def _verifier(reply) -> tuple[GroundingVerifier, FakeGateway]:
 
 
 class TestGroundingFailsClosed:
-    def test_decimal_amounts_are_not_split_into_separate_claims(self):
-        claims = _extract_claims_from_summary(CLAIMS)
-        assert claims == ["Vendor CDW Corp has status PREFERRED", "The total is 380.00 USD",
-                          "Budget is sufficient"]
-        assert _extract_claims_from_summary("Total is $380.00 for 4 mice. Vendor is listed.") == [
-            "Total is $380.00 for 4 mice", "Vendor is listed"]
+    async def test_short_and_two_sentence_claims_are_checked_and_reported_as_written(self):
+        """They used to be dropped or split, so people saw them as supported."""
+        claims = ["Tier 2.", "Vendor is listed. Total is $380.00", "Budget is fine"]
+        verifier, gateway = _verifier("1: UNSUPPORTED\n2: UNSUPPORTED\n3: SUPPORTED")
+        assert await verifier.verify(claims, "evidence") == (0.333, claims[:2])
+        assert "1. Tier 2.\n2. Vendor is listed. Total is $380.00\n3." in (
+            gateway.calls[0]["messages"][-1]["content"])
 
     async def test_all_supported_is_a_pass(self):
         verifier, gateway = _verifier("1: SUPPORTED\n2: SUPPORTED\n3: SUPPORTED")
@@ -147,8 +148,7 @@ class TestGroundingFailsClosed:
     ])
     async def test_verifier_failure_or_timeout_scores_zero(self, failure):
         verifier, _ = _verifier(failure)
-        assert await verifier.verify(CLAIMS, "evidence") == (0.0, _extract_claims_from_summary(
-            CLAIMS))
+        assert await verifier.verify(CLAIMS, "evidence") == (0.0, CLAIMS)
 
     @pytest.mark.parametrize("reply", [
         "",                                              # empty reply
@@ -164,7 +164,7 @@ class TestGroundingFailsClosed:
 
     async def test_no_claims_is_not_a_pass(self):
         verifier, gateway = _verifier("1: SUPPORTED")
-        assert await verifier.verify("", "evidence") == (0.0, [])
+        assert await verifier.verify([], "evidence") == (0.0, [])
         assert gateway.calls == []
 
     async def test_evidence_and_claims_are_sent_to_the_verifier(self):

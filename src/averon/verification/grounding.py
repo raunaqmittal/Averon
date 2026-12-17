@@ -39,25 +39,13 @@ Respond with exactly one line per claim, in this format:
 _VERDICT = re.compile(r"\s*(\d+)\s*[:.)\-]\s*(SUPPORTED|UNSUPPORTED|CONTRADICTED)", re.IGNORECASE)
 
 
-def _extract_claims_from_summary(summary: str) -> list[str]:
-    """Split a rationale into individual claims: one per line or sentence."""
-    # Split on newlines, or after sentence punctuation followed by a space.
-    # ("$380.00" is not split: its period is not followed by a space.)
-    claims = [
-        part.strip().rstrip(".")
-        for part in re.split(r"(?<=[.!?])\s+|\n", summary)
-        if len(part.strip()) > 10  # noqa: PLR2004
-    ]
-    return claims[:10]  # Cap at 10 claims to stay within token budget
-
-
 class GroundingVerifier:
     """
     Sends Groq-generated claims to Gemini (cross-family) for grounding verification.
 
     Usage:
         verifier = GroundingVerifier(gateway, settings)
-        ratio, unsupported = await verifier.verify(rationale, evidence)
+        ratio, unsupported = await verifier.verify(claims, evidence)
     """
 
     def __init__(self, gateway: LLMGateway, settings) -> None:  # noqa: ANN001
@@ -66,17 +54,18 @@ class GroundingVerifier:
 
     async def verify(
         self,
-        recommendation_summary: str,
+        claims: list[str],
         policy_context: str,
     ) -> tuple[float, list[str]]:
         """
-        Verify claims in `recommendation_summary` against `policy_context` (the evidence).
+        Verify each claim against `policy_context` (the evidence). The claims are sent
+        exactly as given: one that was dropped or split here could never be reported back
+        as unsupported, and people would be shown it as confirmed.
 
         Returns:
             (supported_claim_ratio, list_of_unsupported_claims)
             (0.0, all claims) whenever verification could not be completed.
         """
-        claims = _extract_claims_from_summary(recommendation_summary)
         if not claims:
             # Nothing was claimed, so nothing was verified — that is not a pass
             return 0.0, []

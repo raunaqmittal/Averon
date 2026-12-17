@@ -38,6 +38,7 @@ ENV/
 # Node / Frontend (Cloudflare Pages deployment)
 node_modules/
 frontend/dist/
+frontend/test-results/
 frontend/.env.local
 frontend/.env.production
 frontend/.env.development.local

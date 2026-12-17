@@ -308,7 +308,7 @@ async def verification_node(state: WorkflowState) -> dict:
         grounding_flags = ["Rationale could not be generated — nothing could be verified"]
 
     if claims:
-        ratio, unsupported = await _grounding_verifier.verify("\n".join(claims), evidence)
+        ratio, unsupported = await _grounding_verifier.verify(claims, evidence)
     if grounding_flags:
         ratio = 0.0   # a rationale that contradicts the tools earns no grounding credit
 

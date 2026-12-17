@@ -33,7 +33,8 @@ export default function ApprovalPage({ info, trace, editsLeft, onDecide, onStale
   const [failed, setFailed] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [dialog, setDialog] = useState<Decision | null>(null);
-  const [note, setNote] = useState("");
+  const [notes, setNotes] = useState({ approve: "", reject: "" }); // never mix the two
+  const note = dialog ? notes[dialog] : "";
   const [noteError, setNoteError] = useState("");
 
   const quantity = Number(text);
@@ -173,7 +174,7 @@ export default function ApprovalPage({ info, trace, editsLeft, onDecide, onStale
             : "The order step checks the supplier and budget again, so an approved order can still fail."}</p>
         {dialog === "approve" && warnings}
         <label htmlFor="reviewer">{dialog === "reject" ? "Reason for rejection" : "Reviewer note (optional)"}</label>
-        <textarea id="reviewer" rows={3} maxLength={1000} value={note} onChange={e => setNote(e.target.value)}
+        <textarea id="reviewer" rows={3} maxLength={1000} value={note} onChange={e => setNotes({ ...notes, [dialog]: e.target.value })}
                   aria-invalid={!!noteError} aria-describedby={noteError ? "reviewer-error" : undefined}
                   placeholder={dialog === "reject" ? "Tell the requester what needs to change" : "Explain your decision"} />
         {noteError && <p id="reviewer-error" role="alert" className="error-msg">{noteError}</p>}

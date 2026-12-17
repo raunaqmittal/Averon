@@ -1,11 +1,13 @@
-import { createContext, Fragment, useContext, useEffect, useRef, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
 
 export function Dialog({ title, close, children, drawer }: {
   title: string; close: () => void; children: ReactNode; drawer?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // Layout effect: it closes while the dialog is still on the page, so focus returns to
+  // the button that opened it.
+  useLayoutEffect(() => {
     const node = ref.current!;
     node.showModal();
     return () => node.close();

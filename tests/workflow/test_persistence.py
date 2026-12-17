@@ -17,7 +17,7 @@ import pytest
 from averon.approval.approval_service import ApprovalService, NotAwaitingApprovalError
 from averon.db import workflow_store as store
 from averon.llm.gateway import GatewayError
-from averon.orchestration import runner
+from averon.orchestration import nodes, runner
 from averon.orchestration.runner import recover_runs
 from averon.tools import erp_db
 from tests.conftest import ingest_policies
@@ -456,3 +456,65 @@ async def test_runner_does_not_hide_a_failed_resume(run, app, clean_db, monkeypa
     assert "checkpointer unavailable" in _run_row(clean_db, wf)["error"]
     assert _approval(clean_db, wf)["status"] == "APPROVED"
     assert _pos(clean_db) == []
+
+
+async def test_an_error_after_the_order_still_ends_completed(run, clean_db, monkeypatch):
+    """The order is committed before the packet is built. One failure there must not
+    report FAILED for a purchase that exists."""
+    real, calls = nodes.calculate_ers, []
+
+    def fails_once(**kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("synthetic failure while building the packet")
+        return real(**kwargs)
+
+    monkeypatch.setattr(nodes, "calculate_ers", fails_once)
+    wf = (await run(MICE, llm_plan())).values["workflow_id"]
+
+    [order] = rows(clean_db, "SELECT po_number FROM purchase_orders")
+    saved = _run_row(clean_db, wf)
+    assert saved["status"] == "COMPLETED"
+    assert saved["final_packet_json"]["po_number"] == order["po_number"]
+
+
+async def test_a_crash_after_the_order_is_finished_at_startup(run, app, clean_db, monkeypatch):
+    real = nodes.calculate_ers
+
+    def always_fails(**kwargs):
+        raise RuntimeError("synthetic crash")
+
+    async def process_died(*args):     # a killed process records nothing
+        pass
+
+    monkeypatch.setattr(nodes, "calculate_ers", always_fails)
+    monkeypatch.setattr(runner.store, "mark_failed", process_died)
+    wf = (await run(MICE, llm_plan())).values["workflow_id"]
+    assert _run_row(clean_db, wf)["status"] == "RUNNING"
+
+    monkeypatch.setattr(nodes, "calculate_ers", real)
+    await recover_runs(app.state.graph)
+    assert _run_row(clean_db, wf)["status"] == "COMPLETED"
+    [order] = rows(clean_db, "SELECT amount_usd FROM purchase_orders")     # still exactly one
+    assert order["amount_usd"] == 380
+
+
+async def test_restart_does_not_replay_an_edit_that_needs_finance(run, app, clean_db, monkeypatch):
+    """A manager's edit crossed $5,000 and the graph paused for Finance, then the process
+    died before the database was updated. The old decision must not approve the new amount."""
+    graph, real_sync = app.state.graph, runner._sync
+    wf = (await run(KEYBOARDS, llm_plan())).values["workflow_id"]
+
+    async def process_died(*args):
+        raise ConnectionError("synthetic crash before recording")
+
+    monkeypatch.setattr(runner, "_sync", process_died)
+    with pytest.raises(ConnectionError):
+        await apply_decision(graph, wf, {"decision": "EDITED", "edited_args": {"quantity": 60}},
+                             role="MANAGER")
+    monkeypatch.setattr(runner, "_sync", real_sync)
+
+    await recover_runs(graph)
+    assert rows(clean_db, "SELECT * FROM purchase_orders") == []
+    [approval] = rows(clean_db, "SELECT status, required_role FROM approval_requests")
+    assert (approval["status"], approval["required_role"]) == ("PENDING", "FINANCE")

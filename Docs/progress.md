@@ -142,6 +142,35 @@ Not enforced, on purpose: the hardware price caps per category. The request has 
 
 ---
 
+## Stage B — testing and fixes (started 2026-12-17)
+
+Features are frozen. Only tests and fixes from here.
+
+### Bugs fixed, each with a regression test
+
+| Bug | Effect | Fix |
+|---|---|---|
+| A restart could replay an edit that needed Finance | If the process died after a manager's edit paused for Finance and before that was recorded, startup applied the old decision again and created a $5,040 order without Finance approval. | Recovery recognises an edit that was already applied and records the new pause instead. |
+| An error after the order was created | The run showed `FAILED` although the order and reservation existed. | The graph is finished from its last checkpoint. Creating an order is idempotent, so nothing is bought twice. |
+| Very short or two-sentence claims | They were dropped or split before verification, so the evidence panel showed them as "Supported". | Claims are verified exactly as they are shown. |
+| Rejection reason reused as approval note | Text typed in one dialog appeared in the other. | Each dialog keeps its own text. |
+| Draft stayed on screen after "End demo" | Private text remained visible. | The editor is reset. |
+| Keyboard focus lost after closing a dialog | Focus went to the start of the page. | Focus returns to the button that opened it. |
+
+### Browser tests
+
+`cd frontend; npm run test:e2e` runs 20 Playwright tests (14 desktop, 6 phone) against the real app with faked AI ([evals/e2e_server.py](../evals/e2e_server.py)). They need the local test Postgres and an installed Chrome. CI has a `browser-tests` job for them; it has not run on GitHub yet. `@playwright/test` is a development-only dependency.
+
+### Accessibility (automated and keyboard)
+
+axe-core found no WCAG 2.2 A/AA violations on 15 screens and dialogs, each at 1366 px, 200% and 400% zoom, with no sideways scrolling. A purchase can be requested, reviewed and approved with the keyboard only. A screen reader has not been tried.
+
+### Still to do
+
+Manual test on the deployed site and a phone, a screen reader check, and ProcureBench with real models.
+
+---
+
 ## Earlier hardening roadmap and deployment history
 
 The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap is fixing this, one step at a time, with tests against a real Postgres.

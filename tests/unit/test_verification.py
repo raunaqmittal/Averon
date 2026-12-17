@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from averon.verification.deterministic import DeterministicVerifier
-from averon.verification.grounding import GroundingVerifier, _extract_claims_from_summary
+from averon.verification.grounding import GroundingVerifier
 from averon.verification.synthesis import Synthesis
 
 # ---------------------------------------------------------------------------
@@ -149,18 +149,6 @@ class TestDeterministicVerifier:
 
 class TestGroundingVerifier:
 
-    @pytest.mark.unit
-    def test_extract_claims_basic(self):
-        summary = "Vendor is preferred. Budget is sufficient. Policy is complied."
-        claims = _extract_claims_from_summary(summary)
-        assert len(claims) >= 2  # noqa: PLR2004
-
-    @pytest.mark.unit
-    def test_extract_claims_caps_at_10(self):
-        long_summary = ". ".join([f"Claim {i} is valid" for i in range(20)])
-        claims = _extract_claims_from_summary(long_summary)
-        assert len(claims) <= 10  # noqa: PLR2004
-
     @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_verify_all_supported(self):
@@ -172,7 +160,7 @@ class TestGroundingVerifier:
 
         verifier = GroundingVerifier(mock_gw, _fake_settings())
         ratio, unsupported = await verifier.verify(
-            "Vendor is preferred. Budget is sufficient. Policy complied.",
+            ["Vendor is preferred", "Budget is sufficient", "Policy complied"],
             "Policy context here.",
         )
         assert ratio == 1.0
@@ -189,7 +177,7 @@ class TestGroundingVerifier:
 
         verifier = GroundingVerifier(mock_gw, _fake_settings())
         ratio, unsupported = await verifier.verify(
-            "Vendor is preferred. Budget is sufficient. Policy complied.",
+            ["Vendor is preferred", "Budget is sufficient", "Policy complied"],
             "Policy context here.",
         )
         assert ratio < 1.0
@@ -205,7 +193,7 @@ class TestGroundingVerifier:
         mock_gw.complete = AsyncMock(side_effect=Exception("LLM error"))
 
         verifier = GroundingVerifier(mock_gw, _fake_settings())
-        ratio, unsupported = await verifier.verify("Some claims.", "Some context.")
+        ratio, unsupported = await verifier.verify(["Some claims"], "Some context.")
         assert ratio == 0.0
         assert unsupported == ["Some claims"]
 
@@ -218,7 +206,7 @@ class TestGroundingVerifier:
         mock_gw.complete = AsyncMock()
 
         verifier = GroundingVerifier(mock_gw, _fake_settings())
-        ratio, unsupported = await verifier.verify("", "Policy context.")
+        ratio, unsupported = await verifier.verify([], "Policy context.")
         mock_gw.complete.assert_not_called()
         assert ratio == 0.0
         assert unsupported == []

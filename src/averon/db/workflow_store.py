@@ -207,6 +207,13 @@ async def sync_run(workflow_id: str, state: dict, paused: bool) -> str:
     return status
 
 
+async def has_order(workflow_id: str) -> bool:
+    """True if this workflow's purchase order was committed, whatever happened next."""
+    async with get_connection() as conn, conn.cursor() as cur:
+        await cur.execute("SELECT 1 FROM purchase_orders WHERE workflow_id = %s", (workflow_id,))
+        return await cur.fetchone() is not None
+
+
 async def mark_failed(workflow_id: str, error: str) -> None:
     """Record that the workflow crashed, and why."""
     async with get_connection() as conn, conn.transaction(), conn.cursor() as cur:
