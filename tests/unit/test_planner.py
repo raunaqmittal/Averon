@@ -181,6 +181,19 @@ class TestIntentExtractor:
         assert len(result.clarification_questions) == 1
 
     @pytest.mark.asyncio
+    async def test_an_optional_field_never_holds_up_a_complete_request(self):
+        """Seen with a real model: it asked for the exact delivery date and the run stopped."""
+        extracted = ExtractedRequest(
+            intent=IntentType.PURCHASE_REQUEST, complexity=ComplexityLevel.LOW,
+            vendor_name="EuroMetric", quantity=20.0, unit_price=450.0, cost_center="SAAS-EU",
+            missing_fields=["needed_by_date"],
+            clarification_questions=["What is the exact needed by date?"],
+        )
+        extractor = IntentExtractor(_make_gateway(extracted), _make_settings())
+        result, _ = await extractor.extract(WorkflowRequest(request_text="20 seats this month"))
+        assert result.missing_fields == [] and result.clarification_questions == []
+
+    @pytest.mark.asyncio
     async def test_extract_includes_department_in_message(self):
         """Department is prepended to the user message sent to LLM."""
         extracted = ExtractedRequest(

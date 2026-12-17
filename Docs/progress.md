@@ -166,13 +166,28 @@ Features are frozen. Only tests and fixes from here.
 
 axe-core found no WCAG 2.2 A/AA violations on 15 screens and dialogs, each at 1366 px, 200% and 400% zoom, with no sideways scrolling. A purchase can be requested, reviewed and approved with the keyboard only. A screen reader has not been tried.
 
-### Real-model benchmark (first 5 of 35 cases, 2026-12-17)
+### Real-model benchmark (ProcureBench-35, 2026-12-17)
 
-PB-01, 07, 08, 12 and 14 passed with real Groq and Gemini models, real embeddings and the live FX rate, against a local database. All 15 claims the models wrote were confirmed. 26 chat-model calls and about 29,000 tokens, roughly 10 seconds per case. `run_eval.py --api-url` now takes `--cases`, merges partial runs and keeps what the models extracted and claimed. Five cases are too few to state an accuracy.
+**31 of 35 passed** with real Groq and Gemini models, real embeddings and live FX, against a local database. No purchase order was created or withheld wrongly in any case (35 of 35). PB-29 and PB-34 are the documented mismatches. This score is kept separate from the offline 33 of 35.
+
+| Found by the real models | Fix |
+|---|---|
+| About three purchases in one minute hit Groq's 8,000 tokens-per-minute limit, and some runs failed after 1, 2 and 4 second retries (7 of 20 in the first attempt). | The gateway waits as long as the provider says, up to 30 seconds. A longer limit fails at once. |
+| Groq refused its own malformed JSON and the run failed. | It is asked again once, like any bad JSON. |
+| The policy search returned title pages and missed "Approval Tiers". Grading was inconsistent. | The query names the approval rules, and the grader is told that policies are general rules. |
+| PB-35: the model called the optional delivery date missing, so a complete request was stopped. | Code alone decides what is missing. |
+| PB-32: "a server rack component" was asked for a quantity. | The prompt says "a", "an" or "one" means quantity 1. |
+
+The last two fixes were made **after** the 31 of 35 run and have not been confirmed with real models: Groq's daily limit was reached. The prompt, query and grader changes were guided by these same cases, so a later score is not an independent measurement.
+
+- 93 claims were written and 4 were not confirmed (PB-05, 06, 16, 30). All four restate policy and look correct, so the verifier is strict rather than wrong. Those requests needed a reviewer anyway. No case contained a false claim, so this does not show that false claims are caught.
+- A full run used 172 chat-model calls and about 211,000 tokens.
+- **Capacity:** the free Groq plan allows 100 requests a day for `gpt-oss-20b`, and a purchase uses 2. That is about 50 purchases a day for the live site and the benchmark together.
+- `run_eval.py --api-url` takes `--cases`, merges partial runs and keeps what the models extracted and claimed.
 
 ### Still to do
 
-Manual test on the deployed site and a phone, a screen reader check, and the other 30 ProcureBench cases with real models.
+Manual test on the deployed site and a phone, a screen reader check, and a rerun of the benchmark cases touched by the last two fixes.
 
 ---
 

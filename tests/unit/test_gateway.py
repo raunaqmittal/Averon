@@ -337,3 +337,46 @@ async def test_provider_error_wrapped_without_leaking_details():
     assert "sk-secret-123" not in str(caught.value)
     assert "AuthenticationError" in str(caught.value)
     assert mock_fn.call_count == 1  # not retried
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("told", "waits"), [
+    ("Please try again in 9.57s.", [10.07]),          # per-minute limit: wait as told
+    ("Please try again in 250ms.", [1.0]),            # never less than the normal backoff
+    ("no hint", [1.0]),
+])
+async def test_a_rate_limit_is_waited_out_as_the_provider_says(told, waits):
+    from litellm import RateLimitError
+
+    sleep = AsyncMock()
+    with (patch("averon.llm.gateway.acompletion", new=AsyncMock(side_effect=[
+              RateLimitError(told, llm_provider="groq", model="x"), _make_response("ok")])),
+          patch("asyncio.sleep", new=sleep)):
+        text, _, _ = await LLMGateway().complete("groq/x", [{"role": "user", "content": "hi"}])
+    assert text == "ok"
+    assert [round(c.args[0], 2) for c in sleep.await_args_list] == waits
+
+
+@pytest.mark.unit
+async def test_a_daily_limit_is_not_waited_for():
+    from litellm import RateLimitError
+
+    gateway, sleep = LLMGateway(), AsyncMock()
+    err = RateLimitError("Please try again in 7m12.5s.", llm_provider="groq", model="x")
+    call = AsyncMock(side_effect=err)
+    with (patch("averon.llm.gateway.acompletion", new=call), patch("asyncio.sleep", new=sleep),
+          pytest.raises(GatewayError)):
+        await gateway.complete(gateway._settings.llm_tier_fast, [{"role": "user", "content": "x"}])
+    assert call.await_count == 1 and sleep.await_count == 0
+
+
+@pytest.mark.unit
+async def test_json_refused_by_the_provider_is_asked_again():
+    from litellm import BadRequestError
+
+    refused = BadRequestError('{"code":"json_validate_failed"}', model="x", llm_provider="groq")
+    call = AsyncMock(side_effect=[refused, _make_response('{"name": "mice", "count": 4}')])
+    with patch("averon.llm.gateway.acompletion", new=call):
+        item, _, _ = await LLMGateway().complete(
+            "groq/x", [{"role": "user", "content": "x"}], response_model=_Item)
+    assert item.name == "mice" and call.await_count == 2

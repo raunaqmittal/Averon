@@ -187,11 +187,11 @@ async def planner_node(state: WorkflowState) -> dict:
 async def retrieval_node(state: WorkflowState) -> dict:
     """Hybrid search + CRAG grading for procurement policy docs."""
     extracted = state.get("extracted_request") or {}
+    # Ask for the rules that decide a purchase, not for the policy document in general
     query = (
-        f"{extracted.get('vendor_name', '')} "
-        f"{extracted.get('item_description', '')} "
-        f"procurement policy"
-    ).strip()
+        f"Approval tiers and spending limits for buying {extracted.get('item_description') or ''} "
+        f"from {extracted.get('vendor_name') or 'a vendor'}"
+    )
 
     try:
         [embedding] = await _get_embedder().embed([query], task_type="RETRIEVAL_QUERY")

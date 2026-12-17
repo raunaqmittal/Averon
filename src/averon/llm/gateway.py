@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 
 from litellm import (
     APIConnectionError,
@@ -70,6 +71,10 @@ logger = logging.getLogger(__name__)
 _TRANSIENT_ERRORS = (RateLimitError, ServiceUnavailableError, APIConnectionError, Timeout)
 # Backoff delays in seconds for each retry attempt (1s, 2s, 4s)
 _BACKOFF = [1, 2, 4]
+# A per-minute limit tells us when it resets ("Please try again in 1m2.5s"). Wait that long,
+# but not for a daily limit: a person is waiting for the answer.
+_RETRY_IN = re.compile(r"try again in (?:(\d+)m(?!s))?(?:([\d.]+)s)?", re.IGNORECASE)
+_MAX_WAIT_S = 30
 # Seconds to wait for one LLM call before treating it as a transient failure
 _TIMEOUT_S = 30
 # The guard answers with one word or score, and refuses a limit above its own 512 tokens
@@ -82,6 +87,14 @@ class GatewayError(Exception):
 
 class BadOutputError(GatewayError):
     """The LLM replied, but not with valid JSON matching the requested schema."""
+
+
+def _retry_wait(exc: Exception, attempt: int) -> float | None:
+    """Seconds to wait before trying again, or None if the limit resets too late to wait for."""
+    wait = float(_BACKOFF[min(attempt, len(_BACKOFF) - 1)])
+    if isinstance(exc, RateLimitError) and (told := _RETRY_IN.search(str(exc))):
+        wait = max(wait, int(told[1] or 0) * 60 + float(told[2] or 0) + 0.5)
+    return wait if wait <= _MAX_WAIT_S else None
 
 
 class LLMGateway:
@@ -230,7 +243,7 @@ class LLMGateway:
                 return self._parse_response(response, response_model, model)
 
             except _TRANSIENT_ERRORS as exc:
-                wait = _BACKOFF[min(attempt, len(_BACKOFF) - 1)]
+                wait = _retry_wait(exc, attempt)
                 logger.warning(
                     "Transient LLM error, retrying",
                     extra={
@@ -241,6 +254,8 @@ class LLMGateway:
                         "error": str(exc),
                     },
                 )
+                if wait is None:
+                    return None
                 if attempt < max_retries - 1:
                     await asyncio.sleep(wait)
 
@@ -248,6 +263,9 @@ class LLMGateway:
                 raise  # bad output — handled by complete()
 
             except Exception as exc:
+                if response_model is not None and "json_validate_failed" in str(exc):
+                    # The provider checked the reply itself: ask again, as for any bad JSON
+                    raise BadOutputError("The reply was not valid JSON.") from exc
                 # Non-transient provider error (bad key, unknown model, bad request).
                 # Log the detail, but keep it out of the error message shown to callers.
                 logger.error("LLM provider error", extra={"model": model, "error": str(exc)})

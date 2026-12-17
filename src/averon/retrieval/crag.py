@@ -17,11 +17,11 @@ from averon.llm.gateway import LLMGateway
 from averon.schemas.evidence import CRAGGrade, EvidenceChunk, RetrievalResult
 
 GRADER_PROMPT = """\
-You are a document relevance grader. Given a user query and numbered document chunks,
-classify EACH chunk as:
-- CORRECT   → The chunk directly answers or is clearly relevant to the query.
-- AMBIGUOUS → The chunk is tangentially related but not a direct answer.
-- INCORRECT → The chunk is unrelated to the query.
+You are a document relevance grader for purchase reviews. The query names a purchase. Excerpts are
+general rules, so they rarely name the exact item or vendor. Classify EACH chunk as:
+- CORRECT   → Contains a rule, limit, category or vendor entry that applies to this purchase.
+- AMBIGUOUS → About purchasing, but contains no rule that applies to this purchase.
+- INCORRECT → Unrelated to this purchase.
 
 Respond with exactly one line per chunk, in this format:
 <chunk_number>: <GRADE>

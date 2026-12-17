@@ -30,13 +30,17 @@ class IntentExtractor:
         self._gw = gateway
         self._settings = settings
 
+    @staticmethod
+    def _absent(value: object) -> bool:
+        return value is None or (isinstance(value, float) and value <= 0)
+
     async def extract(self, request: WorkflowRequest) -> tuple[ExtractedRequest, int]:
         """
         Extract structured entities from the request text.
         Returns (extracted_request, tokens_used).
 
         Calls tier_fast with structured output (ExtractedRequest schema).
-        Missing mandatory fields are added to missing_fields automatically.
+        missing_fields holds exactly the mandatory fields that have no usable value.
         """
         user_message = request.request_text
         if request.department:
@@ -57,16 +61,15 @@ class IntentExtractor:
         if result.vendor_name:
             result.vendor_name = result.vendor_name.strip(" .,;") or None
 
-        # Enforce mandatory-field check regardless of what LLM returned.
+        # Code decides what is missing, never the LLM: it may forget a mandatory field, or
+        # hold up a complete request over an optional one such as the delivery date.
         # A quantity or price of zero (or less) is a question for the requester, not a purchase.
-        for field in self._MANDATORY:
-            value = getattr(result, field, None)
-            absent = value is None or (isinstance(value, float) and value <= 0)
-            if absent and field not in result.missing_fields:
-                result.missing_fields.append(field)
-                result.clarification_questions.append(
-                    f"Could you please provide the {field.replace('_', ' ')}?"
-                )
+        asked = dict(zip(result.missing_fields, result.clarification_questions, strict=False))
+        result.missing_fields = [f for f in self._MANDATORY if self._absent(getattr(result, f))]
+        result.clarification_questions = [
+            asked.get(f) or f"Could you please provide the {f.replace('_', ' ')}?"
+            for f in result.missing_fields
+        ]
 
         return result, prompt_tokens + completion_tokens
 
