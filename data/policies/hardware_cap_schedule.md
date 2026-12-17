@@ -26,14 +26,6 @@ This schedule defines per-category maximum spend limits for hardware and equipme
 
 ---
 
-## Demo Scenario Reference
-
-**Scenario 1 (Tier 0 Auto-Approve):**  
-4× Logitech mice at $95/ea = $380  
-Category: Peripherals | Cap: $500 | Vendor: CDW Corp (PREFERRED) | Result: Tier 0 ✅
-
----
-
 ## Notes
 
 1. **Bundles:** A purchase of mixed categories is classified under the highest-cap category item in the bundle.

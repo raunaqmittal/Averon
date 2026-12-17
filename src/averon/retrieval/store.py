@@ -210,6 +210,15 @@ class HybridSearchStore:
             await conn.commit()
             return row[0]  # type: ignore[index]
 
+    async def delete_chunks_from(self, document_id: UUID, chunk_index: int) -> None:
+        """Delete the chunks at this index and after it (left over when a document gets shorter)."""
+        async with get_connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "DELETE FROM document_chunks WHERE document_id = %s AND chunk_index >= %s",
+                (str(document_id), chunk_index),
+            )
+            await conn.commit()
+
     async def hybrid_search(
         self,
         query_text: str,

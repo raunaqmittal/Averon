@@ -8,10 +8,13 @@ Embeddings are the offline word-hash vectors; the LLM is scripted.
 from types import SimpleNamespace
 
 import pytest
+from evals.offline import ROOT
 
 from averon.config import get_settings
+from averon.retrieval.chunker import TextChunker
 from averon.retrieval.crag import cited_policy_terms, find_policy_conflict
 from averon.retrieval.embedder import FakeEmbeddingProvider, GeminiEmbeddingProvider
+from averon.retrieval.parser import DocumentParser
 from averon.retrieval.store import HybridSearchStore
 from tests.workflow.helpers import KEYBOARDS, MICE, SAAS_EUR, llm_plan, rows
 
@@ -64,6 +67,27 @@ async def test_one_leg_can_be_searched_on_its_own(app, policies):
 
     laptops = await _search("laptops", legs="text")
     assert laptops[0].rrf_score == pytest.approx(1 / 61) and "aptop" in laptops[0].content
+
+
+async def test_a_shortened_document_leaves_no_old_chunks(app, policies, clean_db, tmp_path):
+    from ingest import ingest_file  # scripts/ is on the path (evals/offline.py)
+
+    async def ingest_text(text: str) -> list[str]:
+        path = tmp_path / "hardware_cap_schedule.md"
+        path.write_text(text, encoding="utf-8")
+        await ingest_file(path, DocumentParser(), TextChunker(), FakeEmbeddingProvider(),
+                          HybridSearchStore())
+        return [r["section_heading"] for r in rows(clean_db, """
+            SELECT section_heading FROM document_chunks c
+            JOIN knowledge_documents d ON d.id = c.document_id
+            WHERE d.doc_key = 'hardware_cap_schedule' ORDER BY chunk_index""")]
+
+    before = len(rows(clean_db, "SELECT id FROM document_chunks"))
+    original = (ROOT / "data/policies/hardware_cap_schedule.md").read_text(encoding="utf-8")
+    sections = await ingest_text(original)
+    assert await ingest_text(original + "\n## Extra\n\nOne more rule.\n") == [*sections, "Extra"]
+    assert await ingest_text(original) == sections
+    assert len(rows(clean_db, "SELECT id FROM document_chunks")) == before   # other documents kept
 
 
 async def test_vector_index_exists(app, clean_db):

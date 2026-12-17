@@ -115,6 +115,7 @@ async def ingest_file(
             page_num=chunk.page_num,
             metadata=chunk.metadata,
         )
+    await store.delete_chunks_from(doc_id, len(chunks))
 
     print(f"  ✓ Done: {len(chunks)} chunks stored for '{title}' ({status})")
 

@@ -180,14 +180,18 @@ axe-core found no WCAG 2.2 A/AA violations on 15 screens and dialogs, each at 13
 
 The last two fixes were made **after** the 31 of 35 run and have not been confirmed with real models: Groq's daily limit was reached. The prompt, query and grader changes were guided by these same cases, so a later score is not an independent measurement.
 
-- 93 claims were written and 4 were not confirmed (PB-05, 06, 16, 30). All four restate policy and look correct, so the verifier is strict rather than wrong. Those requests needed a reviewer anyway. No case contained a false claim, so this does not show that false claims are caught.
+- 118 claims were written and 7 were not confirmed (PB-05, 06, 16, 22, 30, 31, 33). All seven restate policy and look correct, so the verifier is strict rather than wrong. Those requests needed a reviewer anyway. No case contained a false claim, so this does not show that false claims are caught.
 - A full run used 172 chat-model calls and about 211,000 tokens.
 - **Capacity:** the free Groq plan allows 100 requests a day for `gpt-oss-20b`, and a purchase uses 2. That is about 50 purchases a day for the live site and the benchmark together.
 - `run_eval.py --api-url` takes `--cases`, merges partial runs and keeps what the models extracted and claimed.
 
+### Policy text changed after the benchmark
+
+`hardware_cap_schedule.md` contained a "Demo Scenario Reference" section with the expected answer of the mice example. It was removed, so the 31 of 35 run used the old text. `scripts/ingest.py` now also deletes the chunks left over when a document gets shorter. Neon still holds the old text until that file is ingested again.
+
 ### Still to do
 
-Manual test on the deployed site and a phone, a screen reader check, and a rerun of the benchmark cases touched by the last two fixes.
+Reload `hardware_cap_schedule.md` on Neon, manual test on the deployed site and a phone, a screen reader check, and a rerun of the benchmark cases touched by the last two fixes.
 
 ---
 
