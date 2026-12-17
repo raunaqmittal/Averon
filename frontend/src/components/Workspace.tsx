@@ -34,11 +34,11 @@ export function Choice({ children, onClick, disabled }: {
   </button>;
 }
 
-export function Banner({ title, children, action }: {
-  title: string; children: ReactNode; action?: ReactNode;
+export function Banner({ title, children, action, pass }: {
+  title: string; children?: ReactNode; action?: ReactNode; pass?: boolean;
 }) {
-  return <div role="status" className="notice">
-    <Icon name="info" size={19} />
+  return <div role="status" className={`notice${pass ? " pass" : ""}`}>
+    <Icon name={pass ? "circle" : "info"} size={19} />
     <div><strong>{title}</strong><p>{children}</p></div>
     {action}
   </div>;
@@ -72,6 +72,28 @@ export function Progress({ step, children }: { step: number; children?: ReactNod
 
 export function Detail({ label, children }: { label: string; children: ReactNode }) {
   return <div className="detail"><span>{label}</span><strong>{children}</strong></div>;
+}
+
+/** The perforated purchase summary. `children` are its Detail rows. */
+export function Slip({ label, icon = "file", amount, currency = "USD", line, children }: {
+  label: string; icon?: IconName; amount: string; currency?: string; line?: string; children: ReactNode;
+}) {
+  return <section className="slip">
+    <div className="bar"><span>{label}</span><Icon name={icon} size={25} /></div>
+    <div className="big"><strong>{amount}</strong><span>{currency}</span></div>
+    {line && <p className="slipline">{line}</p>}
+    <div className="tear" />
+    <div className="slipdetail">{children}</div>
+  </section>;
+}
+
+/** Two amounts side by side, for example the original and the proposed total. */
+export function Comparison({ from, to }: Record<"from" | "to", { label: string; amount: string }>) {
+  return <div className="compareline" aria-live="polite">
+    <div><span>{from.label}</span><strong>{from.amount}</strong></div>
+    <Icon name="right" size={20} />
+    <div><span>{to.label}</span><strong>{to.amount}</strong></div>
+  </div>;
 }
 
 // What every page needs from the shell: the guidance switch and the usage chip.

@@ -5,11 +5,14 @@ Approval service — durable records of approval requests and reviewer decisions
   decide()        records the reviewer's decision under a row lock, so two people
                   approving at the same moment cannot both succeed. Also checks WHO is
                   deciding: their role must cover the request, and it may not be their own.
+  check()         the same checks without deciding anything (used by the quantity preview)
   decided()       the stored decision, used to finish a workflow after a crash
   pending_for()   the reviewer inbox: open requests this reviewer may decide
 
 Every state change is recorded in audit_logs (append-only).
 """
+
+from datetime import datetime
 
 from psycopg import AsyncCursor
 from psycopg.types.json import Jsonb
@@ -35,12 +38,27 @@ class NotAwaitingApprovalError(Exception):
     """Raised when someone tries to approve/reject a workflow that is not waiting for it."""
 
 
+class RevisionChangedError(NotAwaitingApprovalError):
+    """The request was decided and re-opened since this reviewer loaded it."""
+
+
 class NotAuthorizedError(Exception):
     """Raised when this reviewer is not allowed to decide this request."""
 
 
 class UnknownDemoWorkflow(Exception):
     """Missing or out-of-scope demo request."""
+
+
+def refusal(
+    reviewer_id: str, role: str, required_role: str, requester_id: str | None
+) -> str | None:
+    """Why this user may not decide this request, or None if they may."""
+    if role not in ALLOWED_REVIEWERS[required_role]:
+        return f"This request needs {required_role} approval."
+    if requester_id is not None and requester_id == reviewer_id:
+        return "You cannot decide a request you submitted yourself."
+    return None
 
 
 class ApprovalService:
@@ -82,50 +100,67 @@ class ApprovalService:
                 {**proposed, "required_role": REQUIRED_ROLE[state["risk_tier"]]},
             )
 
-    async def decide(self, workflow_id: str, decision: dict, reviewer: dict) -> None:
+    async def _lock_pending(self, cur: AsyncCursor, workflow_id: str, reviewer: dict,
+                            revision: datetime | None) -> None:
+        """
+        Lock a request this reviewer may decide right now, or raise.
+
+        SELECT ... FOR UPDATE: a second request for the same workflow waits here, then
+        sees the status is no longer PENDING and is refused.
+
+        revision is the expires_at the reviewer was shown. Re-opening a request always
+        writes a new one, so a page opened before an edit cannot decide the new amount.
+        """
+        sid = reviewer.get("demo_session_id")
+        await cur.execute(
+            """
+            SELECT w.user_id::text, w.status FROM workflow_runs w
+            WHERE w.id=%s AND w.demo_session_id IS NOT DISTINCT FROM %s::uuid
+            FOR UPDATE OF w
+            """,
+            (workflow_id, sid),
+        )
+        run = await cur.fetchone()
+        if not run and sid:
+            raise UnknownDemoWorkflow
+        if not run or run[1] != "AWAITING_APPROVAL":
+            raise NotAwaitingApprovalError("Workflow is not awaiting approval")
+        await cur.execute(
+            """SELECT status, required_role, expires_at FROM approval_requests
+               WHERE workflow_id=%s FOR UPDATE""", (workflow_id,),
+        )
+        row = await cur.fetchone()
+        if row is None or row[0] != "PENDING":
+            raise NotAwaitingApprovalError(f"Workflow {workflow_id} is not awaiting approval")
+
+        reason = refusal(reviewer["id"], reviewer["role"], row[1], run[0])
+        if reason:
+            raise NotAuthorizedError(reason)
+        if revision is not None and revision != row[2]:
+            raise RevisionChangedError(f"Workflow {workflow_id} was re-opened")
+
+    async def check(self, workflow_id: str, reviewer: dict, revision: datetime | None) -> None:
+        """Raise unless this reviewer could decide this request now. Writes nothing."""
+        async with get_connection() as conn, conn.transaction(), conn.cursor() as cur:
+            await self._lock_pending(cur, workflow_id, reviewer, revision)
+
+    async def decide(self, workflow_id: str, decision: dict, reviewer: dict,
+                     revision: datetime | None = None) -> None:
         """
         Record the reviewer's decision. Only a PENDING request can be decided.
 
         reviewer: {"id", "email", "role"} of the authenticated user.
 
-        SELECT ... FOR UPDATE locks the row: a second request for the same workflow
-        waits here, then sees the status is no longer PENDING and is refused.
-
-        Raises NotAwaitingApprovalError (not pending) or NotAuthorizedError (wrong role,
-        or the reviewer is the person who submitted the request). Nothing is written
-        in either case.
+        Raises NotAwaitingApprovalError (not pending, or changed since it was loaded) or
+        NotAuthorizedError (wrong role, or the reviewer submitted the request). Nothing
+        is written in either case.
         """
         sid = reviewer.get("demo_session_id")
         async with get_connection() as conn, conn.transaction(), conn.cursor() as cur:
             if sid:
                 await demo.lock_admission(cur)
                 await demo.check_actor(cur, sid, reviewer["id"], reviewer["generation"])
-            await cur.execute(
-                """
-                SELECT w.user_id, w.status FROM workflow_runs w
-                WHERE w.id=%s AND w.demo_session_id IS NOT DISTINCT FROM %s::uuid
-                FOR UPDATE OF w
-                """,
-                (workflow_id, sid),
-            )
-            run = await cur.fetchone()
-            if not run and sid:
-                raise UnknownDemoWorkflow
-            if not run or run[1] != "AWAITING_APPROVAL":
-                raise NotAwaitingApprovalError("Workflow is not awaiting approval")
-            await cur.execute(
-                """SELECT status, required_role FROM approval_requests
-                   WHERE workflow_id=%s FOR UPDATE""", (workflow_id,),
-            )
-            row = await cur.fetchone()
-            if row is None or row[0] != "PENDING":
-                raise NotAwaitingApprovalError(f"Workflow {workflow_id} is not awaiting approval")
-
-            required_role, requester_id = row[1], run[0]
-            if reviewer["role"] not in ALLOWED_REVIEWERS[required_role]:
-                raise NotAuthorizedError(f"This request needs {required_role} approval.")
-            if requester_id is not None and str(requester_id) == reviewer["id"]:
-                raise NotAuthorizedError("You cannot decide a request you submitted yourself.")
+            await self._lock_pending(cur, workflow_id, reviewer, revision)
 
             if sid and decision["decision"] == "EDITED":
                 await demo.admit(cur, sid, edit_workflow=workflow_id)

@@ -65,21 +65,20 @@ input, select, textarea {
 }
 ::placeholder { color: var(--sub); opacity: 1; }
 
-.primary, .btn, .quiet {
+.primary, .quiet {
   min-height: 44px;
   border-radius: 9px;
   padding: 0 17px;
   gap: 10px;
   white-space: nowrap;
 }
-.primary, .btn-primary, .btn-success { background: var(--act); color: white; font-weight: 610; }
-.primary:hover, .btn-primary:hover, .btn-success:hover { color: white; background: #085e52; }
-.quiet, .btn:not(.btn-primary, .btn-success) { background: var(--paper); border: 1px solid var(--line); }
-.quiet:hover, .btn:not(.btn-primary, .btn-success):hover { background: var(--light); }
-.quiet, .toolbar .btn { min-height: 33px; border-radius: 8px; font-size: 13px; padding: 0 11px; gap: 6px; }
-.btn-danger { color: var(--danger); }
-.link, .btn-link { color: var(--act); font-size: 13px; gap: 5px; }
-.link:hover, .btn-link:hover { text-decoration: underline; text-underline-offset: 4px; }
+.primary { background: var(--act); color: white; font-weight: 610; }
+.primary:hover { color: white; background: #085e52; }
+.quiet { background: var(--paper); border: 1px solid var(--line); }
+.quiet:hover { background: var(--light); }
+.quiet { min-height: 33px; border-radius: 8px; font-size: 13px; padding: 0 11px; gap: 6px; }
+.link { color: var(--act); font-size: 13px; gap: 5px; }
+.link:hover { text-decoration: underline; text-underline-offset: 4px; }
 
 @media (max-width: 610px) {
   h1 { font-size: 25px; line-height: 1.23; }

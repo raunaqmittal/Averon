@@ -1,10 +1,10 @@
-.home, .statgrid {
+.split, .statgrid {
   display: grid;
   grid-template-columns: minmax(0, 1.82fr) minmax(330px, 1fr);
   gap: clamp(36px, 5.2vw, 86px);
   align-items: start;
 }
-.home > *, .statgrid > * { min-width: 0; }
+.split > *, .statgrid > * { min-width: 0; }
 .editor {
   padding: 21px 23px;
   background: var(--paper);
@@ -115,10 +115,10 @@ dialog .choice .item, dialog .choice .item span { display: block; }
 .onboard .finding strong { font-size: 13.5px; }
 
 @media (max-width: 1170px) {
-  .home, .statgrid { gap: 32px; }
+  .split, .statgrid { gap: 32px; }
 }
 @media (max-width: 1020px) {
-  .home, .statgrid { grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; }
+  .split, .statgrid { grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; }
   .editor textarea { font-size: 16px; }
   .choice .item, .choice .item span { display: block; }
   .send { flex-wrap: wrap; }
@@ -129,7 +129,7 @@ dialog .choice .item, dialog .choice .item span { display: block; }
   .onboard { margin-inline: 1px; }
 }
 @media (max-width: 840px) {
-  .home, .statgrid { display: flex; flex-direction: column; gap: 15px; align-items: stretch; }
+  .split, .statgrid { display: flex; flex-direction: column; gap: 15px; align-items: stretch; }
   .statgrid { gap: 24px; }
   .home #compose, .home aside { display: contents; }
   .choice .item { display: flex; align-items: center; gap: 6px; }
@@ -138,6 +138,8 @@ dialog .choice .item, dialog .choice .item span { display: block; }
   .slip { border-radius: 15px; padding: 19px 21px; position: relative; }
   .slip .bar svg { width: 20px; height: 20px; }
   .slip .big { margin-top: 5px; }
+  .slip .detail { padding: 5px 0; }
+  .tear { margin-block: 17px 10px; }
   .home .slip .slipline { font-size: 13.5px; position: absolute; right: 19px; bottom: 26px; margin-top: 0; }
   .home .slipdetail, .home .tear { display: none; }
 }

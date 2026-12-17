@@ -1,5 +1,6 @@
 const paths = {
   plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
   check: "m5 12 4 4L19 6",
   right: "M4 12h15m-6-6 6 6-6 6",
   next: "m9 6 6 6-6 6",
@@ -20,6 +21,8 @@ const paths = {
   building: "M3 21h18M5 21V4q0-1 1-1h10q1 0 1 1v17M17 10h4v11M9 7h.5M13 7h.5M9 11h.5M13 11h.5M9 15h.5M13 15h.5",
   time: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
   policy: "M12 6Q9 3 2 4v15q6-1 10 2 4-3 10-2V4q-7-1-10 2v15",
+  wallet: "M19 8V5q0-2-2-1L5 6q-2 0-2 2v10q0 2 2 2h14q2 0 2-2v-8q0-2-2-2H4M21 12h-5a2 2 0 1 0 0 4h5",
+  rows: "M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5",
   inbox: "M3 13 6.5 4h11L21 13v6q0 1-1 1H4q-1 0-1-1zM3 13h5l2 3h4l2-3h5",
 };
 

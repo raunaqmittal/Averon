@@ -228,6 +228,9 @@ export interface WorkflowSummary {
   total_usd: string | null;
   ers: number | null;
   created_at: string;
+  item_description: string | null;
+  cost_center: string | null;
+  po_number: string | null;
 }
 
 export interface WorkflowPage {
@@ -247,6 +250,23 @@ export interface WorkflowStatus {
   status: string;
   risk_tier: string | null;
   risk_reasons: string[];
+  // The final values, or the extracted request while there is no packet yet.
+  summary: {
+    item_description: string | null;
+    vendor_name: string | null;
+    quantity: number | null;
+    unit_price: number | null;
+    currency: string | null;
+    cost_center: string | null;
+    total_usd: string | null;
+  };
+  // Set while a decision is open. `revision` goes back with a preview or decision.
+  approval: { required_role: string; due_at: string; revision: string; can_review: boolean } | null;
+  decision: { decision: "APPROVED" | "EDITED" | "REJECTED"; reviewer_role: string | null } | null;
+  po_number: string | null;
+  has_packet: boolean;
+  running_for_s: number | null;
+  request_text: string | null; // only for the person who wrote it
 }
 
 export function getWorkflowStatus(id: string) {
@@ -339,19 +359,43 @@ export async function listPendingApprovals() {
   return (await get<{ pending: PendingApproval[] }>("/api/v1/approvals/pending")).pending;
 }
 
-export async function approveWorkflow(id: string, quantity?: number, note?: string) {
-  await send(`/api/v1/approvals/${id}/approve`, {
+/** Totals for another quantity, calculated by the server. Writes nothing. */
+export interface Preview {
+  original: { quantity: number | null; total_usd: string | null };
+  proposed: { quantity: number; total_usd: string | null };
+  fx_rate: number | null;
+  needs_new_approval: boolean;
+  warnings: string[];
+}
+
+export async function previewQuantity(id: string, quantity: number, revision: string): Promise<Preview> {
+  return (await send(`/api/v1/approvals/${id}/preview`, {
+    method: "POST", body: { quantity, revision },
+  })).body;
+}
+
+/** What happened after a decision: an approval does not always create an order. */
+export interface Decided {
+  decision: string;
+  workflow_status: string;
+}
+
+export async function approveWorkflow(
+  id: string, quantity?: number, note?: string, revision?: string,
+): Promise<Decided> {
+  return (await send(`/api/v1/approvals/${id}/approve`, {
     method: "POST",
     body: {
       edited_args: quantity === undefined ? null : { quantity },
       reviewer_note: note || null,
+      revision,
     },
-  });
+  })).body;
 }
 
-export async function rejectWorkflow(id: string, reason: string) {
-  await send(`/api/v1/approvals/${id}/reject`, {
+export async function rejectWorkflow(id: string, reason: string, revision?: string): Promise<Decided> {
+  return (await send(`/api/v1/approvals/${id}/reject`, {
     method: "POST",
-    body: { rejection_reason: reason },
-  });
+    body: { rejection_reason: reason, revision },
+  })).body;
 }

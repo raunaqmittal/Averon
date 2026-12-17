@@ -480,6 +480,51 @@ async def apply_edit_node(state: WorkflowState) -> dict:
     }
 
 
+async def preview_quantity(state: WorkflowState, quantity: float) -> dict:
+    """
+    What the same tools and risk rules say about another quantity on a paused request.
+    Reuses the recorded FX rate, vendor and budget: no writes, model calls or FX lookups.
+    An estimate only — a real edit runs every check again.
+    """
+    extracted = {**(state.get("extracted_request") or {}), "quantity": quantity}
+    done = _done_tools(state)
+    step = PlanStep(step_id="preview", tool_name="compute_total", description="Preview")
+    result = await _run_step(step, extracted, done, state["workflow_id"])
+    total = (Decimal(str(result["data"]["grand_total_usd"])).quantize(Decimal("0.01"))
+             if result.get("ok") else None)
+    risk = await risk_node({**state, "extracted_request": extracted, "last_edit": None,
+                            "total_usd": None if total is None else str(total)})
+
+    available = (done.get("check_budget") or {}).get("available_usd")
+    warnings = []
+    if "lookup_vendor" not in done:
+        warnings.append("The supplier is not in the registry. Approval cannot register it, "
+                        "so no order would be created.")
+    if available is None:
+        warnings.append("The cost center was not found, so no order would be created.")
+    elif total is not None and Decimal(str(available)) < total:
+        warnings.append(f"Only ${available:,.2f} was available at the last budget check. "
+                        "The order would fail unless funds are added.")
+    if total is None:
+        warnings.append("The total could not be calculated, so no order would be created.")
+    raises_tier = _TIER_RANK[risk["risk_tier"]] > _TIER_RANK[state.get("risk_tier") or "TIER_2"]
+    if raises_tier:
+        warnings.append("This quantity raises the risk tier. Finance must approve it after "
+                        "the recheck.")
+
+    return {
+        "original": {"quantity": (state.get("extracted_request") or {}).get("quantity"),
+                     "total_usd": state.get("total_usd")},
+        "proposed": {"quantity": quantity, "total_usd": None if total is None else str(total)},
+        "unit_price": extracted.get("unit_price"),
+        "currency": extracted.get("currency"),
+        "fx_rate": state.get("fx_rate"),
+        "risk_tier": risk["risk_tier"],
+        "needs_new_approval": raises_tier,
+        "warnings": warnings,
+    }
+
+
 # ---------------------------------------------------------------------------
 # 8. post_approval_node — ONLY node that runs mutating tools
 # ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError, approveWorkflow, clearKey, errorMessage, getKey, getWorkflowResult,
-  getWorkflowStatus, idempotencyKeyFor, listWorkflows, getIdentity, rejectWorkflow,
+  getWorkflowStatus, idempotencyKeyFor, listWorkflows, getIdentity, previewQuantity, rejectWorkflow,
   setUnauthorizedHandler, signIn, submitWorkflow, startDemo, switchRole, endDemo,
 } from "./client";
 
@@ -298,5 +298,19 @@ describe("reading and deciding", () => {
     expect(call(1).body).toEqual({ edited_args: { quantity: 15 }, reviewer_note: "reduced to 15 seats" });
     expect(call(2).url).toBe("/api/v1/approvals/abc/reject");
     expect(call(2).body).toEqual({ rejection_reason: "not needed" });
+  });
+
+  it("ties a preview and a decision to the revision on screen, and returns the real outcome", async () => {
+    fetchMock.mockResolvedValue(reply(200, { decision: "EDITED", workflow_status: "AWAITING_APPROVAL" }));
+
+    await previewQuantity("abc", 2, "rev-1");
+    const done = await approveWorkflow("abc", 60, "", "rev-1");
+    await rejectWorkflow("abc", "no", "rev-1");
+
+    expect(call(0)).toMatchObject({ url: "/api/v1/approvals/abc/preview", method: "POST",
+                                    body: { quantity: 2, revision: "rev-1" } });
+    expect(call(1).body).toMatchObject({ edited_args: { quantity: 60 }, revision: "rev-1" });
+    expect(call(2).body).toMatchObject({ revision: "rev-1" });
+    expect(done.workflow_status).toBe("AWAITING_APPROVAL"); // approved, yet no order
   });
 });

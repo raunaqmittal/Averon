@@ -22,6 +22,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 
 from averon.api.dependencies import AppSettings, CurrentUser, Graph, Reviewer
 from averon.api.middleware import REVIEWER_ROLES, User, current_user
+from averon.approval.approval_service import refusal
 from averon.db import workflow_store as store
 from averon.orchestration.runner import run_workflow
 from averon.schemas.decision import WorkflowStatus
@@ -123,14 +124,34 @@ async def get_workflow_trace(workflow_id: uuid.UUID, user: CurrentUser) -> dict:
 async def get_workflow_status(
     workflow_id: uuid.UUID, settings: AppSettings, user: CurrentUser
 ) -> dict:
-    """Lightweight status check. Frontend polls this while status is RUNNING."""
+    """
+    Lightweight status check. Frontend polls this while status is RUNNING.
+
+    `approval` is set while a decision is open. Its `revision` goes back with a preview or
+    decision. The request text is returned only to the person who wrote it.
+    """
     run = await _visible_run(workflow_id, user)
+    approval = run["approval"]
+    if approval:
+        approval = {
+            **approval,
+            "revision": approval["due_at"],
+            "can_review": refusal(
+                user.id, user.role, approval["required_role"], run["user_id"]) is None,
+        }
 
     return {
         "workflow_id": str(workflow_id),
         "status": run["status"],
         "risk_tier": run["risk_tier"],
         "risk_reasons": run["risk_reasons"],
+        "summary": run["summary"],
+        "approval": approval,
+        "decision": run["decision"],
+        "po_number": run["po_number"],
+        "has_packet": bool(run["final_packet"]),
+        "running_for_s": run["running_for_s"],
+        "request_text": run["raw_request"] if run["user_id"] == user.id else None,
     }
 
 

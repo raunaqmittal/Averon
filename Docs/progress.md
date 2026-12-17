@@ -67,6 +67,43 @@ The frontend now follows Direction C of the [approved mockup](averon-mockups/ave
 
 ---
 
+## Evaluator experience — Phase 3, decision and handoff (2026-12-17)
+
+One request now stays on one page from the first check to its outcome, whoever is looking at it. Not deployed. Neon was not touched. No migration is needed.
+
+### API changes (additive)
+
+| Operation | Behavior |
+|---|---|
+| `POST /api/v1/approvals/{id}/preview` | Body `quantity`, optional `revision`. Returns original and proposed totals, the recorded FX rate, warnings and `needs_new_approval`. Same access rules as approving. Writes nothing and makes no model or FX call. It runs the existing total and risk code on the paused state, so it is an estimate: the real edit runs every check again. |
+| `GET /workflows/{id}/status` | Adds `summary`, `approval` (`required_role`, `due_at`, `revision`, `can_review`), `decision`, `po_number`, `has_packet`, `running_for_s` and, for the author only, `request_text`. |
+| `POST .../approve` and `.../reject` | Accept `revision`. A request that was re-opened after an edit answers 409 to a page opened before it. Add `decision` and `workflow_status`, because an approval does not always create an order. A blank rejection reason is refused (422). |
+| `GET /workflows` | Rows add `item_description`, `cost_center` and `po_number`. |
+
+`revision` is the approval's `expires_at`, which is rewritten every time a request is re-opened. It is optional, so older clients keep working.
+
+### Frontend
+
+- **Same-request role switch.** "Review as Manager" or "Review as Finance" keeps the URL and opens the review. "Back to Requester" returns to the same request. A role that may not decide sees who can.
+- **Review.** Quantity stepper, server-calculated comparison, warnings, separate Approve and Reject with a confirmation. Approval is locked until the server has confirmed the total for the quantity on screen.
+- **Outcomes.** "Approved by Manager", "Rejected by Finance", "Approved, but no order was created", with the order or the reason first, then the original and final amounts.
+- **Recovery.** After a lost reply the recorded status is read again before anything can be retried. A 409 loads the real outcome. A 429 keeps the edited quantity. Status, decision details and activity fail and retry separately. A request with missing details reopens as a draft.
+
+### Local verification
+
+- **492 backend tests**, 26 Vitest tests, `ruff`, `mypy`, `tsc` and the production build pass.
+- Chrome at 1366, 768, 390 and 360 px against the local API with the LLM, embeddings and FX faked: submit three monitors, switch to Manager, preview two, approve, return as Requester. One $800 order and one $800 reservation. A separate rejection creates neither, and a Manager cannot decide Finance work. No page was wider than its viewport.
+- Failure cases driven in the browser: lost reply, request that never arrived, stale review, 429 during a decision, failed preview, failed activity log, an edit that raises the tier, clarification, staff requester and staff manager.
+- [Screenshots beside the mockup](evaluator-review/phase3/).
+
+### Limits
+
+- The evidence drawer, verification report, policy citations and plain-language rule explanations are Phase 4. The timeline and execution score are in expandable sections until then.
+- Approval deadlines are shown as targets. The server still does not enforce them.
+- Preview uses the budget from the last check. The order step checks it again.
+
+---
+
 ## Earlier hardening roadmap and deployment history
 
 The Phase 0–10 sections further down record how the scaffold was built. An audit on 2026-12-14 found that the scaffold **could not start or complete a single workflow**, and that the 92 unit tests passed only because they mocked every place where it was broken. A 17-step hardening roadmap is fixing this, one step at a time, with tests against a real Postgres.

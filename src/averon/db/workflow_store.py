@@ -225,9 +225,13 @@ async def get_run(workflow_id: str, demo_session_id: str | None = None) -> dict 
     async with get_connection() as conn, conn.cursor() as cur:
         await cur.execute(
             """
-            SELECT w.status, w.risk_tier, w.final_packet_json, a.risk_reasons, w.user_id
+            SELECT w.status, w.risk_tier, w.final_packet_json, a.risk_reasons, w.user_id,
+                   w.raw_request, w.extracted_json, a.proposed_args->>'amount_usd',
+                   a.status, a.required_role, a.expires_at, r.role,
+                   EXTRACT(EPOCH FROM NOW() - w.updated_at)::int
             FROM workflow_runs w
             LEFT JOIN approval_requests a ON a.workflow_id = w.id
+            LEFT JOIN users r ON r.id = a.reviewer_id
             WHERE w.id = %s AND w.demo_session_id IS NOT DISTINCT FROM %s::uuid
             """,
             (workflow_id, demo_session_id),
@@ -235,8 +239,26 @@ async def get_run(workflow_id: str, demo_session_id: str | None = None) -> dict 
         row = await cur.fetchone()
     if row is None:
         return None
-    return {"status": row[0], "risk_tier": row[1], "final_packet": row[2],
-            "risk_reasons": row[3] or [], "user_id": str(row[4]) if row[4] else None}
+    packet = row[2] or {}
+    bought = packet or row[6] or {}   # the final values, or the extraction while there is no packet
+    total = packet.get("total_usd") or row[7]
+    open_now = row[0] == "AWAITING_APPROVAL" and row[8] == "PENDING"
+    return {
+        "status": row[0], "risk_tier": row[1], "final_packet": row[2],
+        "risk_reasons": packet.get("risk_reasons") or row[3] or [],
+        "user_id": str(row[4]) if row[4] else None, "raw_request": row[5],
+        "summary": {
+            "item_description": (bought.get("item_description") or "")[:200] or None,
+            **{k: bought.get(k) for k in
+               ("vendor_name", "quantity", "unit_price", "currency", "cost_center")},
+            "total_usd": None if total is None else f"{float(total):.2f}",
+        },
+        "po_number": packet.get("po_number"),
+        "approval": {"required_role": row[9], "due_at": row[10].isoformat()} if open_now else None,
+        "decision": {"decision": row[8], "reviewer_role": row[11]}
+        if row[8] in ("APPROVED", "EDITED", "REJECTED") else None,
+        "running_for_s": max(0, row[12]) if row[0] == "RUNNING" else None,
+    }
 
 
 async def running_ids() -> list[str]:
@@ -381,7 +403,8 @@ async def list_runs(user_id: str | None, status: str | None, limit: int, offset:
             """
             SELECT w.id, w.status, w.risk_tier, w.extracted_json->>'vendor_name',
                    COALESCE(w.final_packet_json->>'total_usd', a.proposed_args->>'amount_usd'),
-                   w.ers_score, w.created_at
+                   w.ers_score, w.created_at, left(w.extracted_json->>'item_description', 200),
+                   w.extracted_json->>'cost_center', w.final_packet_json->>'po_number'
             FROM workflow_runs w
             LEFT JOIN approval_requests a ON a.workflow_id = w.id
             WHERE w.demo_session_id IS NOT DISTINCT FROM %s::uuid
@@ -401,7 +424,8 @@ async def list_runs(user_id: str | None, status: str | None, limit: int, offset:
             {"workflow_id": str(r[0]), "status": r[1], "risk_tier": r[2], "vendor_name": r[3],
              "total_usd": None if r[4] is None else f"{float(r[4]):.2f}",
              "ers": None if r[5] is None else float(r[5]),
-             "created_at": r[6].isoformat()}
+             "created_at": r[6].isoformat(), "item_description": r[7], "cost_center": r[8],
+             "po_number": r[9]}
             for r in rows
         ],
     }

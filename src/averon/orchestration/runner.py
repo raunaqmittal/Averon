@@ -2,6 +2,7 @@
 Workflow runner — runs the graph and keeps the database records in step with it.
 
   run_workflow()    start a new workflow (workflow_runs row must already exist)
+  preview_edit()    what a different quantity would cost — writes nothing
   apply_decision()  record a reviewer's decision, then resume the paused workflow
   recover_runs()    at startup: finish or fail anything a crash left as RUNNING
 
@@ -12,6 +13,7 @@ and a database failure while recording is raised (and repaired by recover_runs).
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
+from datetime import datetime
 
 from langsmith import tracing_context
 
@@ -20,6 +22,7 @@ from averon.db import demo
 from averon.db import workflow_store as store
 from averon.db.pool import get_connection
 from averon.orchestration.graph import APPROVAL_NODE, resume_with_decision, validate_decision
+from averon.orchestration.nodes import preview_quantity
 from averon.orchestration.state import WorkflowState
 
 logger = logging.getLogger(__name__)
@@ -98,7 +101,16 @@ async def run_workflow(graph, workflow_id: str, request_text: str, department: s
     await _sync(graph, workflow_id)
 
 
-async def apply_decision(graph, workflow_id: str, decision: dict, reviewer: dict) -> dict:  # noqa: ANN001
+async def preview_edit(graph, workflow_id: str, quantity: float, reviewer: dict,  # noqa: ANN001
+                       revision: datetime | None) -> dict:
+    """Preview a quantity on a paused request, for a reviewer who may decide it."""
+    await _approvals.check(workflow_id, reviewer, revision)
+    state = await graph.aget_state(_config(workflow_id))
+    return await preview_quantity(state.values, quantity)
+
+
+async def apply_decision(graph, workflow_id: str, decision: dict, reviewer: dict,  # noqa: ANN001
+                         revision: datetime | None = None) -> dict:
     """
     Record a reviewer's decision and resume the workflow. Returns the final state values.
 
@@ -112,7 +124,7 @@ async def apply_decision(graph, workflow_id: str, decision: dict, reviewer: dict
     decision = {**decision, "reviewer_id": reviewer["id"]}
 
     # Row-locked: checks the reviewer's authority, and only one caller gets past here
-    await _approvals.decide(workflow_id, decision, reviewer)
+    await _approvals.decide(workflow_id, decision, reviewer, revision)
 
     try:
         async with execution_scope(workflow_id):

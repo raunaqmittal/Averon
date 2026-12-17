@@ -1,7 +1,7 @@
 import { listPendingApprovals, type PendingApproval } from "../api/client";
 import { Icon } from "../components/Icon";
 import { Empty, PageHead, Tip } from "../components/Workspace";
-import { Notice, shortDate, State, usd, useLoad } from "../components/ui";
+import { Notice, roleName, shortDate, State, usd, useLoad } from "../components/ui";
 
 interface Props {
   role: string; // shown in the heading, e.g. "Manager"
@@ -32,11 +32,10 @@ export default function InboxPage({ role, onReview, roles }: Props) {
             <span className="tile"><Icon name="file" size={20} /></span>
             <span className="item">
               <strong>{item.item_description ?? item.vendor_name ?? "Purchase request"}</strong>
-              <span>{item.vendor_name ?? "Unknown supplier"} · Decision due {shortDate(item.expires_at)}</span>
+              <span>{item.vendor_name ?? "Unknown supplier"} · Target {shortDate(item.expires_at)}</span>
             </span>
             <span className="moment">{shortDate(item.requested_at)}</span>
-            <State status="AWAITING_APPROVAL"
-                   reviewer={item.required_role[0] + item.required_role.slice(1).toLowerCase()} />
+            <State status="AWAITING_APPROVAL" reviewer={roleName(item.required_role)} />
             <strong className="value">{usd(item.amount_usd)}</strong>
             <Icon name="next" size={16} />
           </button>

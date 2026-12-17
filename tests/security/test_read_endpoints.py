@@ -81,7 +81,8 @@ async def test_requester_lists_only_own_workflows_and_reviewers_see_all(
 
     item = other["items"][0]
     assert set(item) == {"workflow_id", "status", "risk_tier", "vendor_name", "total_usd",
-                         "ers", "created_at"}
+                         "ers", "created_at", "item_description", "cost_center", "po_number"}
+    assert item["item_description"] == "Logitech mice" and item["po_number"].startswith("PO-")
     assert (item["status"], item["risk_tier"], item["vendor_name"], item["total_usd"],
             item["ers"]) == ("COMPLETED", "TIER_0", "CDW Corp", "380.00", 1.0)
 

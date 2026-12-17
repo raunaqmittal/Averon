@@ -1,132 +1,301 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  errorMessage, getWorkflowResult, getWorkflowStatus, getWorkflowTrace,
-  type Trace, type WorkflowStatus,
+  ApiError, approveWorkflow, errorMessage, getWorkflowResult, getWorkflowStatus, getWorkflowTrace,
+  rejectWorkflow, type DemoRole, type WorkflowStatus,
 } from "../api/client";
-import { Progress } from "../components/Workspace";
-import DecisionPacket from "../components/DecisionPacket";
-import TraceView from "../components/TraceView";
-import { StatusChip, TierChip } from "../components/ui";
+import { Reliability, type Packet } from "../components/DecisionPacket";
+import { Icon, Mark } from "../components/Icon";
+import { Checks, Timeline } from "../components/TraceView";
+import { Banner, Comparison, Detail, Progress, Slip, Tip } from "../components/Workspace";
+import { price, roleName, shortDate, State, usd, useLoad } from "../components/ui";
+import ApprovalPage, { type Decision } from "./ApprovalPage";
+import { Receipt } from "./SubmitPage";
 
 interface Props {
   workflowId: string;
-  isReviewer: boolean;
-  onOpenInbox: () => void;
   demo: boolean;
-  guide: boolean;
+  isReviewer: boolean;
+  editsLeft: number | undefined;
   usage: React.ReactNode;
+  run: (label: string, action: () => Promise<void>) => Promise<void>; // locks the shell, reports limits
+  onDecided: () => void;
+  onRole: (role: DemoRole) => void;
+  onReuse: (text: string) => void;
+  onNew: () => void;
+  onList: () => void;
 }
 
-/** One request: its status, and once it has stopped, its decision packet and trace. */
-export default function StatusPage({ workflowId, isReviewer, onOpenInbox, demo, guide, usage }: Props) {
-  const [info, setInfo] = useState<WorkflowStatus | null>(null);
-  const [packet, setPacket] = useState<Record<string, unknown> | null>(null);
-  const [trace, setTrace] = useState<Trace | null>(null);
-  const [error, setError] = useState<string | null>(null);
+function Elapsed({ from }: { from: number }) {
+  const [start] = useState(() => Date.now() - from * 1000);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <time>{Math.max(0, Math.floor((now - start) / 1000))} s elapsed</time>;
+}
 
+/** What happened, in words. An approval is not the same as an order. */
+function headline({ status, approval, decision, has_packet }: WorkflowStatus): string {
+  switch (status) {
+    case "RUNNING":
+      return decision ? "Finalizing the decision" : "Checking your purchase";
+    case "AWAITING_APPROVAL":
+      return approval?.can_review ? "Review the purchase" : `${roleName(approval?.required_role)} review needed`;
+    case "AWAITING_CLARIFICATION":
+      return "Some details are missing";
+    case "COMPLETED":
+      return decision ? `Approved by ${roleName(decision.reviewer_role)}` : "Approved automatically";
+    case "REJECTED":
+      return decision?.decision === "REJECTED"
+        ? `Rejected by ${roleName(decision.reviewer_role)}` : "Blocked by the purchase checks";
+    default:
+      return decision && has_packet ? "Approved, but no order was created" : "The workflow stopped";
+  }
+}
+
+/** One request, from the first check to its outcome. The server decides which view applies. */
+export default function StatusPage(props: Props) {
+  const { workflowId, demo } = props;
+  const [info, setInfo] = useState<WorkflowStatus | null>(null);
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState<[string, string] | null>(null);
+  const latest = useRef(0);
+
+  // Only the newest answer counts: a slow poll must not overwrite the result of a decision.
   const refresh = useCallback(async () => {
+    const turn = ++latest.current;
     try {
       const current = await getWorkflowStatus(workflowId);
-      if (current.status !== "RUNNING") {
-        // Stopped (finished, paused or rejected): the packet may still be null while paused
-        const [p, t] = await Promise.all([
-          getWorkflowResult(workflowId), getWorkflowTrace(workflowId),
-        ]);
-        setPacket(p);
-        setTrace(t);
-      }
-      setInfo(current);
-      setError(null);
+      if (turn === latest.current) { setInfo(current); setError(""); }
+      return current;
     } catch (err) {
-      setError(errorMessage(err));
+      if (turn === latest.current) setError(errorMessage(err));
+      return null;
     }
   }, [workflowId]);
 
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
+  useEffect(() => { void refresh(); }, [refresh]);
 
-  // Poll ONLY while the agent is running. Every other status waits for a person
-  // (or is final), so polling stops; the Refresh button checks again.
-  const running = info?.status === "RUNNING";
-  useEffect(() => {
-    if (!running || error) return;
-    const timer = setTimeout(refresh, 2500);
-    return () => clearTimeout(timer);
-  }, [running, error, info, refresh]);
-
+  // Poll while the agent runs, and slowly while a person must decide. Other states are final.
   const status = info?.status;
+  const wait = status === "RUNNING" ? 2500 : status === "AWAITING_APPROVAL" ? 15000 : 0;
+  useEffect(() => {
+    if (!wait || error || sending) return;
+    const check = () => { if (!document.hidden) void refresh(); };
+    const timer = setInterval(check, wait);
+    window.addEventListener("focus", check);
+    return () => { clearInterval(timer); window.removeEventListener("focus", check); };
+  }, [wait, error, sending, refresh]);
 
-  return (
-    <div>
-      <Progress step={!status || running || status === "AWAITING_CLARIFICATION" || status === "FAILED" ? 1 : 2}>
-        {usage}
-      </Progress>
-      <div className="card" style={{ marginBottom: 20 }}>
-        <div className="toolbar">
-          <h2 style={{ margin: 0 }}>Request</h2>
-          <button className="btn" onClick={refresh}>Refresh</button>
-        </div>
+  // The packet and the activity load separately, so one failing never hides the other.
+  const stopped = !!info && status !== "RUNNING";
+  const version = [workflowId, status, info?.approval?.revision];
+  const packetLoad = useLoad(async () =>
+    info?.has_packet ? await getWorkflowResult(workflowId) as Packet | null : null, version);
+  const traceLoad = useLoad(async () => stopped ? getWorkflowTrace(workflowId) : null, version);
+  const packet = info?.has_packet ? packetLoad.data : null;
+  // Never show the activity of an earlier state, such as the checks from before an edit.
+  const trace = stopped && !traceLoad.loading && !traceLoad.error ? traceLoad.data : null;
 
-        {!info && !error && <p className="spinner">Loading…</p>}
-        {error && <p className="error-msg">{error}</p>}
+  function decide(kind: Decision, quantity: number | undefined, note: string) {
+    const { revision } = info!.approval!;
+    const label = kind === "reject" ? "Rejecting the request…"
+      : quantity === undefined ? "Approving the request…" : "Checking the new quantity…";
+    void props.run(label, async () => {
+      setSending(true);
+      setNotice(null);
+      let failure: unknown = null;
+      try {
+        const done = kind === "reject"
+          ? await rejectWorkflow(workflowId, note, revision)
+          : await approveWorkflow(workflowId, quantity, note, revision);
+        if (done.workflow_status === "AWAITING_APPROVAL") {
+          setNotice(["Another approval is needed", "The new quantity raised the risk tier. No order exists yet."]);
+        }
+      } catch (err) {
+        failure = err;
+      }
+      // Whatever the reply was, the recorded status is the truth.
+      const now = await refresh();
+      setSending(false);
+      if (failure) {
+        const code = failure instanceof ApiError ? failure.status : 0;
+        if (code === 429) throw failure;   // the shell shows when to try again
+        setNotice(
+          code === 409 ? ["The request changed", errorMessage(failure)]
+          : code && code < 500 ? ["Decision not accepted", errorMessage(failure)]
+          : !now ? ["Decision not confirmed", "The connection dropped. Check the status before deciding again."]
+          : now.approval?.revision === revision
+            ? ["Decision not recorded", "The connection dropped before your decision was saved. You can try again."]
+            : ["Decision received", "The connection dropped, but your decision reached the server."]);
+      }
+      props.onDecided();
+    });
+  }
 
-        {info && (
-          <>
-            <div style={{ display: "flex", gap: 12, alignItems: "center", margin: "12px 0" }}>
-              <StatusChip status={info.status} />
-              <TierChip tier={info.risk_tier} />
-            </div>
-            <div className="field-row">
-              <strong>Workflow ID: </strong>
-              <span style={{ fontFamily: "monospace", fontSize: 12 }}>{workflowId}</span>
-            </div>
+  const back = demo && props.isReviewer && <div className="backrole">
+    <button className="link" onClick={() => props.onRole("REQUESTER")}>Back to Requester<Icon name="right" size={15} /></button>
+  </div>;
+  const agent = <h2 className="agenttitle"><Mark size={20} />Agent activity</h2>;
 
-            {info.risk_reasons.length > 0 && (
-              <div style={{ marginTop: 12 }}>
-                <strong style={{ fontSize: 13 }}>Risk Reasons:</strong>
-                <ul style={{ marginTop: 6, paddingLeft: 20, fontSize: 13, color: "#6b7280" }}>
-                  {info.risk_reasons.map((r, i) => <li key={i}>{r}</li>)}
-                </ul>
+  const activity = info && <>
+    {traceLoad.error && <Banner title="Activity unavailable" action={
+      <button className="quiet" onClick={traceLoad.reload}>Retry activity</button>
+    }>{traceLoad.error} The request status is not affected.</Banner>}
+    {trace && <Checks trace={trace} currency={info.summary.currency} tier={info.risk_tier} reasons={info.risk_reasons} />}
+    {!trace && !traceLoad.error && <p role="status">Loading the recorded checks…</p>}
+  </>;
+
+  function running({ summary: s, request_text, running_for_s, decision }: WorkflowStatus) {
+    const deciding = sending || !!decision;
+    return <div className="split">
+      <div>
+        {agent}
+        <ol className="trail">
+          <li className="done">
+            <span className="node"><Icon name="check" size={14} /></span>
+            <div><strong>{deciding ? "Decision sent" : "Request received"}</strong>
+              <p>{deciding ? "Approving a request is separate from creating the order." : request_text}</p></div>
+          </li>
+          <li className={error ? "" : "live"}>
+            <span className="node" />
+            <div>
+              <div className="step">
+                <strong>{error ? "Waiting for confirmation" : deciding ? "Checking the final outcome" : "Waiting for the workflow result"}</strong>
+                {!error && <Elapsed key={String(deciding)} from={running_for_s ?? 0} />}
               </div>
-            )}
-
-            {status === "RUNNING" && (
-              <p className="hint" style={{ marginTop: 16 }}>
-                Checking your request… {guide && "You can leave this page and return from your requests."}
-              </p>
-            )}
-            {status === "AWAITING_APPROVAL" && (
-              <p className="hint" style={{ marginTop: 16 }}>
-                Waiting for a reviewer to approve or reject this request. No purchase order
-                exists yet.{" "}
-                {(isReviewer || demo) && (
-                  <button className="btn-link" onClick={onOpenInbox}>
-                    {isReviewer ? "Open the approval inbox" : "Choose a reviewer"}
-                  </button>
-                )}
-              </p>
-            )}
-            {status === "AWAITING_CLARIFICATION" && (
-              <p className="hint" style={{ marginTop: 16 }}>
-                This request could not be processed because details are missing. Submit a new
-                request that includes them.
-              </p>
-            )}
-            {status === "FAILED" && trace?.failure_reason && (
-              <p className="error-msg" style={{ marginTop: 16 }}>{trace.failure_reason}</p>
-            )}
-          </>
-        )}
+              <p>Averon checks the supplier, budget and policy evidence. Results appear when the workflow pauses or finishes.</p>
+            </div>
+          </li>
+        </ol>
+        <Tip>You can leave this page and come back from your requests. Leaving does not stop the checks.</Tip>
       </div>
+      <aside>{deciding
+        ? <Slip label="Under review" amount={usd(s.total_usd)}>
+            <Detail label="Supplier">{s.vendor_name ?? "—"}</Detail>
+            <Detail label="Cost center">{s.cost_center ?? "—"}</Detail>
+          </Slip>
+        : <Receipt text={request_text ?? ""} label="Submitted estimate" />}</aside>
+    </div>;
+  }
 
-      {packet && <DecisionPacket packet={packet} />}
-
-      {trace && (
-        <div className="card" style={{ marginTop: 20 }}>
-          <TraceView trace={trace} />
+  function waiting({ summary: s, approval }: WorkflowStatus) {
+    const role = approval?.required_role;
+    return <div className="split paused">
+      <div>{agent}{activity}{trace && <Timeline trace={trace} />}</div>
+      <aside>
+        <Slip label="Requested amount" amount={usd(s.total_usd)} line={`${s.quantity ?? "—"} × ${price(s.unit_price, s.currency)}`}>
+          <Detail label="Supplier">{s.vendor_name ?? "—"}</Detail>
+          <Detail label="Cost center">{s.cost_center ?? "—"}</Detail>
+          <Detail label="Order">None yet</Detail>
+        </Slip>
+        <div className="nextbox">
+          {demo && (role === "MANAGER" || role === "FINANCE") &&
+            <button className="primary" onClick={() => props.onRole(role)}>Review as {roleName(role)}<Icon name="right" size={16} /></button>}
+          <button className="quiet" onClick={() => void refresh()}>Check status</button>
         </div>
-      )}
+        <p className="disclaimer"><Icon name="info" size={15} /><span>
+          No purchase order has been created.
+          {!demo && ` It needs ${roleName(role)} approval from someone other than the requester.`}
+          {approval && ` Target decision ${shortDate(approval.due_at)}.`}
+        </span></p>
+        {demo && <Tip>Switching roles opens this same request for review. You can change the quantity, approve or reject it.</Tip>}
+        {back}
+      </aside>
+    </div>;
+  }
+
+  /** Ended without a decision: details are missing, or the run failed before saving one. */
+  function incomplete({ request_text: text }: WorkflowStatus) {
+    const clarify = status === "AWAITING_CLARIFICATION";
+    const missing = (packet?.missing_fields ?? []).join(", ").replace(/_/g, " ");
+    return <>
+      <Banner title={clarify ? "Complete the missing details" : "No decision was saved"} action={text &&
+        <button className="quiet" onClick={() => props.onReuse(text)}>{clarify ? "Complete details" : "Reopen draft"}</button>}>
+        {clarify
+          ? packet?.clarification_questions?.join(" ") || `Missing: ${missing || "required purchase details"}.`
+          : `${trace?.failure_reason ?? "The run ended early."} No order was created.`}
+      </Banner>
+      {text && <p>{text}</p>}
+      <Tip>Editing the draft is free. Submitting it creates a new request and keeps this one in your history.</Tip>
+      <button className="link listlink" onClick={props.onList}>View requests<Icon name="next" size={14} /></button>
+    </>;
+  }
+
+  function result({ summary: s, po_number, risk_reasons }: WorkflowStatus) {
+    const ordered = status === "COMPLETED";
+    const original = packet?.human_edited && packet.original_quantity != null ? usd(packet.original_total_usd ?? null) : "";
+    return <div className="split packet">
+      <div>
+        <Banner pass={ordered} title={ordered ? `${usd(s.total_usd)} reserved from ${s.cost_center}` : "No order issued. No funds reserved."}>
+          {ordered ? `Order ${po_number}`
+            : status === "FAILED" ? trace?.failure_reason ?? "The order step did not complete."
+            : packet?.reviewer_note || risk_reasons.join(". ")}
+        </Banner>
+        {packetLoad.error && <Banner title="Decision details unavailable" action={
+          <button className="quiet" onClick={packetLoad.reload}>Retry details</button>
+        }>{packetLoad.error} The outcome above is confirmed.</Banner>}
+        {original && <Comparison
+          from={{ label: `Original · ${packet!.original_quantity}`, amount: original }}
+          to={{ label: `Final · ${s.quantity}`, amount: usd(s.total_usd) }} />}
+        {status !== "REJECTED" && packet?.reviewer_note && <p className="reviewnote">Reviewer note · {packet.reviewer_note}</p>}
+        {agent}
+        {activity}
+        {packet && <Reliability packet={packet} />}
+        {trace && <Timeline trace={trace} />}
+      </div>
+      <aside>
+        <Slip label={ordered ? "Order total" : status === "REJECTED" ? "Rejected amount" : "Requested amount"}
+              amount={usd(s.total_usd)} line={`${s.quantity ?? "—"} × ${price(s.unit_price, s.currency)}`}>
+          <Detail label="Supplier">{s.vendor_name ?? "—"}</Detail>
+          <Detail label="Cost center">{s.cost_center ?? "—"}</Detail>
+          {original && <Detail label="Originally requested">{original}</Detail>}
+          <Detail label="Purchase order">{/* a demo number holds the whole request id: the full one is in the banner */
+            po_number ? po_number.length > 20 ? po_number.slice(0, 13) + "…" : po_number : "None issued"}</Detail>
+        </Slip>
+        <div className="nextbox">
+          <button className="primary" onClick={props.onNew}>Try another request<Icon name="right" size={16} /></button>
+          <button className="quiet" onClick={props.onList}><Icon name="rows" size={16} />View requests</button>
+        </div>
+        {back}
+      </aside>
+    </div>;
+  }
+
+  const reviewing = !!info?.approval?.can_review;
+  const step = sending || reviewing || info?.decision || status === "COMPLETED" || status === "REJECTED" ? 2 : 1;
+
+  return <>
+    <Progress step={step}>{props.usage}</Progress>
+    <div className="intro" aria-live="polite">
+      <div>
+        <h1>{sending ? "Finalizing the decision" : info ? headline(info) : "Purchase request"}</h1>
+        <p>{info?.summary.item_description ?? info?.summary.vendor_name ?? "Request"} · {workflowId.slice(0, 8)}</p>
+      </div>
+      {info && !sending && !error &&
+        <State status={info.status} reviewer={info.approval && roleName(info.approval.required_role)} />}
     </div>
-  );
+    {notice && <Banner title={notice[0]} action={
+      <button className="quiet" onClick={() => setNotice(null)}>Dismiss</button>}>{notice[1]}</Banner>}
+    {error && <Banner title={info ? "Status updates paused" : "Status unavailable"} action={
+      <button className="quiet" onClick={() => void refresh()}>Retry status</button>}>
+      {error} {info ? "The last known status is shown. Retrying checks this same request." : "Nothing was submitted again."}
+    </Banner>}
+    {!info && !error && <p role="status" className="spinner">Loading the request…</p>}
+    {info && (
+      sending || status === "RUNNING" ? running(info)
+      : reviewing ? null
+      : status === "AWAITING_APPROVAL" ? waiting(info)
+      : status === "AWAITING_CLARIFICATION" || !info.has_packet ? incomplete(info)
+      : result(info))}
+    {/* Hidden, not removed, while a decision is sent: if it is refused, the edits are still here. */}
+    {reviewing && <div hidden={sending}>
+      <ApprovalPage key={info!.approval!.revision} info={info!} trace={trace} editsLeft={props.editsLeft}
+                    onDecide={decide} onStale={() => void refresh()} back={back}>
+        {trace ? <Timeline trace={trace} /> : activity}
+      </ApprovalPage>
+    </div>}
+  </>;
 }

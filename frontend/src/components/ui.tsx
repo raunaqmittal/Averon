@@ -1,23 +1,8 @@
-// Small pieces shared by every page: status chips, the loading / error / empty
+// Small pieces shared by every page: status badges, the loading / error / empty
 // notice, and a hook that loads data from the API.
 import { useCallback, useEffect, useState } from "react";
 import { errorMessage } from "../api/client";
 import { Icon, type IconName } from "./Icon";
-
-export function StatusChip({ status }: { status: string }) {
-  const cls =
-    status === "COMPLETED" ? "chip-approved"
-    : status === "REJECTED" || status === "FAILED" ? "chip-rejected"
-    : status === "AWAITING_APPROVAL" || status === "AWAITING_CLARIFICATION" ? "chip-waiting"
-    : "chip-running";
-  return <span className={`chip ${cls}`}>{status.replace(/_/g, " ")}</span>;
-}
-
-export function TierChip({ tier }: { tier: string | null | undefined }) {
-  if (!tier) return null;
-  const cls = tier === "TIER_0" ? "chip-tier0" : tier === "TIER_1" ? "chip-tier1" : "chip-tier2";
-  return <span className={`chip ${cls}`}>{tier.replace("_", " ")}</span>;
-}
 
 // Plain-language status: label, icon and colour for each workflow status.
 const states: Record<string, [string, IconName | null, string]> = {
@@ -29,6 +14,11 @@ const states: Record<string, [string, IconName | null, string]> = {
   FAILED: ["Failed", "info", "rejected"],
 };
 export const tiers: Record<string, string> = { TIER_0: "Automatic", TIER_1: "Manager", TIER_2: "Finance" };
+
+/** "MANAGER" → "Manager" */
+export function roleName(role: string | null | undefined) {
+  return role ? role[0] + role.slice(1).toLowerCase() : "a reviewer";
+}
 
 export function statusLabel(status: string) {
   return states[status]?.[0] ?? status.replace(/_/g, " ").toLowerCase();
@@ -57,7 +47,7 @@ export function Notice(props: {
       <p className="error-msg">
         {props.error}{" "}
         {props.onRetry && (
-          <button className="btn-link" onClick={props.onRetry}>Try again</button>
+          <button className="link" onClick={props.onRetry}>Try again</button>
         )}
       </p>
     );
@@ -106,4 +96,14 @@ export function shortDate(iso: string): string {
 export function usd(value: string | number | null): string {
   return value === null ? "—"
     : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(Number(value));
+}
+
+/** A price in the request's own currency. An unknown currency stays unknown. */
+export function price(value: number | null, currency: string | null): string {
+  if (value === null) return "—";
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency: currency ?? "" }).format(value);
+  } catch {
+    return `${value}${currency ? " " + currency : ""}`;
+  }
 }

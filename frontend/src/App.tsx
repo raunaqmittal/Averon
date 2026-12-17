@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { listPendingApprovals, submitWorkflow, type DemoRole } from "./api/client";
+import { submitWorkflow, type DemoRole } from "./api/client";
 import { Icon, Mark } from "./components/Icon";
 import { Banner, Choice, Detail, Dialog, Empty, PageHead, Progress, Shell } from "./components/Workspace";
-import { Notice, useLoad } from "./components/ui";
-import ApprovalPage from "./pages/ApprovalPage";
 import InboxPage from "./pages/InboxPage";
 import PoliciesPage from "./pages/PoliciesPage";
 import RequestsPage from "./pages/RequestsPage";
@@ -32,21 +30,11 @@ function go(page: Page, id = "") {
   location.hash = "/" + page + (id ? "/" + id : "");
 }
 
-function Review({ id, onDone }: { id: string; onDone: (id: string) => void }) {
-  const { data, loading, error, reload } = useLoad(listPendingApprovals, [id]);
-  const item = data?.find(request => request.workflow_id === id);
-  if (item) return <ApprovalPage item={item} onDone={onDone} onBack={() => go("inbox")} />;
-  return <div className="card">
-    <Notice loading={loading} error={error} onRetry={reload}
-            empty="This request is no longer in your approval inbox." />
-    <button className="quiet" onClick={() => go("inbox")}>Back to inbox</button>
-  </div>;
-}
-
 export default function App() {
   const [{ page, id }, setRoute] = useState(route);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [guide, setGuide] = useState(() => sessionStorage.getItem("averon_guide") !== "off");
+  const [reuse, setReuse] = useState(""); // text of a request being corrected
   const home = useCallback(() => {
     setPanel(null);
     go("new");
@@ -133,7 +121,7 @@ export default function App() {
   const reviewers = demo && <div className="rolebuttons">
     {(["MANAGER", "FINANCE"] as const).map(role => (
       <button key={role} className="quiet" disabled={role === user?.role || !!busy}
-              onClick={() => select(role, active)}>
+              onClick={() => select(role)}>
         <Icon name="user" size={16} />{roleNames[role]}{role === user?.role && " · Current"}
       </button>
     ))}
@@ -184,7 +172,7 @@ export default function App() {
             <SubmitPage key={staffId ?? "demo"} staffId={staffId} guide={guide} hideGuide={toggleGuide}
               busy={busy} onSubmit={submit} exhausted={runs === 0} canSubmit={user?.can_submit ?? true}
               onRequester={() => select("REQUESTER", "new")} onHistory={() => navigate("requests")}
-              notice={notice} />
+              notice={notice} reuse={reuse} onReused={() => setReuse("")} />
           </> : (
             <Shell.Provider key={user?.user_id} value={{ guide, hideGuide: toggleGuide, usage }}>
               {restricted && !reviewer ? <>
@@ -197,16 +185,18 @@ export default function App() {
                         : "Your account can submit and track requests."}
                 </Empty>
               </> : <>
-                {active === "requests" && (id ?
-                  <StatusPage key={id} workflowId={id} isReviewer={reviewer} usage={usage}
-                    onOpenInbox={() => navigate("inbox")} demo={demo} guide={guide} /> :
+                {id && (active === "requests" || active === "inbox") ?
+                  <StatusPage key={id} workflowId={id} demo={demo} isReviewer={reviewer} usage={usage}
+                    editsLeft={user!.edits_remaining} run={session.run} onDecided={session.refresh}
+                    onRole={role => select(role)} onNew={() => navigate("new")} onList={() => navigate("requests")}
+                    onReuse={text => { setReuse(text); navigate("new"); }} />
+                : active === "requests" ?
                   <RequestsPage isReviewer={reviewer && !demo} onOpen={wf => go("requests", wf)}
-                    onNew={() => navigate("new")} />)}
-                {active === "policies" && <PoliciesPage />}
-                {active === "inbox" && (id ?
-                  <Review key={id} id={id} onDone={wf => { go("requests", wf); void session.refresh(); }} /> :
+                    onNew={() => navigate("new")} />
+                : active === "inbox" ?
                   <InboxPage role={user!.label} roles={reviewers}
-                    onReview={item => go("inbox", item.workflow_id)} />)}
+                    onReview={item => go("inbox", item.workflow_id)} /> : null}
+                {active === "policies" && <PoliciesPage />}
                 {active === "stats" && <StatsPage />}
               </>}
             </Shell.Provider>

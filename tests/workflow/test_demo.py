@@ -7,7 +7,16 @@ import pytest
 
 from averon.config import get_settings
 from tests.conftest import auth
-from tests.workflow.helpers import KEYBOARDS, LAPTOPS, MICE, llm_plan, rows
+from tests.workflow.helpers import (
+    KEYBOARDS,
+    LAPTOPS,
+    MICE,
+    SAAS_EUR,
+    SHADOW,
+    extracted,
+    llm_plan,
+    rows,
+)
 
 pytestmark = pytest.mark.workflow
 API = "/api/v1"
@@ -440,3 +449,139 @@ async def test_only_one_concurrent_switch_wins_and_stale_request_cannot_submit(
     assert (
         len(rows(clean_db, "SELECT * FROM audit_logs WHERE event_type='DEMO_ROLE_SELECTED'")) == 2
     )
+
+
+MONITORS = extracted(vendor_name="Dell Technologies", item_description="monitors",
+                     quantity=3, unit_price=400.0, cost_center="MARKETING")
+
+
+async def status_of(c, h, wf):
+    return (await c.get(f"{WF}/{wf}/status", headers=h)).json()
+
+
+async def test_review_handoff_from_request_to_order(
+    enabled, anon_client, fakes, policies, clean_db
+):
+    """Submit three monitors, preview two as Manager, approve, return as Requester:
+    one $800 order and one $800 reservation. A separate rejection creates neither."""
+    c = anon_client
+    fakes.set_llm(MONITORS, llm_plan())
+    h = await new(c)
+    wf = (await submit(c, h)).json()["workflow_id"]
+    other = (await submit(c, h, "second")).json()["workflow_id"]
+
+    seen = await status_of(c, h, wf)
+    assert seen["summary"] == {
+        "item_description": "monitors", "vendor_name": "Dell Technologies", "quantity": 3.0,
+        "unit_price": 400.0, "currency": "USD", "cost_center": "MARKETING", "total_usd": "1200.00",
+    }
+    assert seen["approval"]["required_role"] == "MANAGER" and not seen["approval"]["can_review"]
+    assert seen["request_text"] == BODY["request_text"] and not seen["has_packet"]
+
+    manager = await switch(c, h, "MANAGER")
+    seen = await status_of(c, manager, wf)
+    assert seen["approval"]["can_review"] and seen["request_text"] is None
+    revision = seen["approval"]["revision"]
+
+    def recorded():
+        return [rows(clean_db, f"SELECT * FROM {table} ORDER BY 1") for table in (
+            "audit_logs", "approval_requests", "purchase_orders", "demo_budgets",
+            "demo_provider_usage", "workflow_runs", "tool_invocations")]
+
+    before, model_calls = recorded(), len(fakes.llm.calls)
+    preview = (await c.post(f"{APP}/{wf}/preview", headers=manager,
+                            json={"quantity": 2, "revision": revision})).json()
+    assert preview["original"] == {"quantity": 3.0, "total_usd": "1200.00"}
+    assert preview["proposed"] == {"quantity": 2.0, "total_usd": "800.00"}
+    assert preview["warnings"] == [] and preview["needs_new_approval"] is False
+    assert recorded() == before and len(fakes.llm.calls) == model_calls   # nothing happened
+
+    done = (await c.post(f"{APP}/{wf}/approve", headers=manager, json={
+        "edited_args": {"quantity": 2}, "revision": revision})).json()
+    assert (done["decision"], done["workflow_status"]) == ("EDITED", "COMPLETED")
+    blank = await c.post(f"{APP}/{other}/reject", headers=manager, json={"rejection_reason": "  "})
+    assert blank.status_code == 422
+    done = (await c.post(f"{APP}/{other}/reject", headers=manager,
+                         json={"rejection_reason": " Not needed "})).json()
+    assert (done["decision"], done["workflow_status"]) == ("REJECTED", "REJECTED")
+    assert done["final_packet"]["reviewer_note"] == "Not needed"
+
+    requester = await switch(c, manager, "REQUESTER")
+    seen = await status_of(c, requester, wf)
+    assert seen["status"] == "COMPLETED" and seen["approval"] is None and seen["has_packet"]
+    assert seen["decision"] == {"decision": "EDITED", "reviewer_role": "MANAGER"}
+    assert seen["summary"]["total_usd"] == "800.00" and seen["po_number"].startswith("DEMO-")
+    assert (await status_of(c, requester, other))["po_number"] is None
+    [order] = rows(clean_db, "SELECT amount_usd FROM purchase_orders")
+    [budget] = rows(
+        clean_db, "SELECT reserved_usd FROM demo_budgets WHERE cost_center='MARKETING'")
+    assert order["amount_usd"] == budget["reserved_usd"] == 800
+
+
+async def test_stale_review_cannot_decide_a_reopened_request(
+    enabled, anon_client, fakes, policies, clean_db
+):
+    c = anon_client
+    fakes.set_llm(KEYBOARDS, llm_plan())   # 6 x $84, manager level
+    h = await new(c)
+    wf = (await submit(c, h)).json()["workflow_id"]
+    finance = await switch(c, h, "FINANCE")
+    old = (await status_of(c, finance, wf))["approval"]["revision"]
+
+    preview = (await c.post(f"{APP}/{wf}/preview", headers=finance, json={"quantity": 60})).json()
+    assert preview["needs_new_approval"] and "Finance must approve" in preview["warnings"][0]
+    res = (await c.post(f"{APP}/{wf}/approve", headers=finance, json={
+        "edited_args": {"quantity": 60}, "revision": old})).json()
+    assert (res["decision"], res["workflow_status"]) == ("EDITED", "AWAITING_APPROVAL")
+
+    # The page opened before the edit still shows $504. It may not approve $5,040.
+    for path, body in (("preview", {"quantity": 6}), ("approve", {}),
+                       ("reject", {"rejection_reason": "no"})):
+        stale = await c.post(f"{APP}/{wf}/{path}", headers=finance, json={**body, "revision": old})
+        assert stale.status_code == 409 and "changed" in stale.json()["message"]
+    assert not rows(clean_db, "SELECT * FROM purchase_orders")
+
+    now = await status_of(c, finance, wf)
+    assert now["approval"]["required_role"] == "FINANCE" and now["decision"] is None
+    res = await c.post(f"{APP}/{wf}/approve", headers=finance,
+                       json={"revision": now["approval"]["revision"]})
+    assert res.json()["workflow_status"] == "COMPLETED"
+
+
+async def test_preview_has_the_same_access_rules_as_approving(
+    enabled, anon_client, fakes, policies
+):
+    c = anon_client
+    fakes.set_llm(LAPTOPS, llm_plan())
+    h, stranger = await new(c), await new(c)
+    wf = (await submit(c, h)).json()["workflow_id"]
+    path, body = f"{APP}/{wf}/preview", {"quantity": 1}
+    assert (await c.post(path, headers=h, json=body)).status_code == 403          # requester
+    manager = await switch(c, h, "MANAGER")
+    assert (await c.post(path, headers=manager, json=body)).status_code == 403    # finance work
+    other = await switch(c, stranger, "FINANCE")
+    assert (await c.post(path, headers=other, json=body)).status_code == 404      # other session
+    finance = await switch(c, manager, "FINANCE")
+    for bad in ({"quantity": 0}, {"quantity": 1_000_001}, {"quantity": 1, "amount_usd": 1}):
+        assert (await c.post(path, headers=finance, json=bad)).status_code == 422
+
+
+async def test_preview_uses_the_recorded_rate_and_names_blockers(
+    enabled, anon_client, fakes, policies
+):
+    c = anon_client
+    h = await new(c)
+    fakes.set_llm(SAAS_EUR, llm_plan(fx=True))
+    euros = (await submit(c, h)).json()["workflow_id"]
+    fakes.set_llm(SHADOW, llm_plan())
+    unknown = (await submit(c, h, "second")).json()["workflow_id"]
+    finance = await switch(c, h, "FINANCE")
+
+    async def look_up_again(*args):
+        raise AssertionError("a preview must not fetch an FX rate")
+
+    fakes._monkeypatch.setattr("averon.tools.fx_api.FXAPIClient.get_rate", look_up_again)
+    seen = (await c.post(f"{APP}/{euros}/preview", headers=finance, json={"quantity": 15})).json()
+    assert (seen["proposed"]["total_usd"], seen["fx_rate"]) == ("7323.75", 1.085)
+    seen = (await c.post(f"{APP}/{unknown}/preview", headers=finance, json={"quantity": 1})).json()
+    assert "not in the registry" in seen["warnings"][0] and "$50.00" in seen["warnings"][1]

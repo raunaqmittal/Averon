@@ -1,121 +1,171 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  approveWorkflow, errorMessage, getWorkflowTrace, rejectWorkflow, type PendingApproval,
+  ApiError, errorMessage, previewQuantity, type Preview, type Trace, type WorkflowStatus,
 } from "../api/client";
-import TraceView from "../components/TraceView";
-import { formatDate, Notice, TierChip, useLoad } from "../components/ui";
+import { Icon } from "../components/Icon";
+import { Banner, Comparison, Detail, Dialog, Finding, Slip, Tip } from "../components/Workspace";
+import { price, roleName, shortDate, usd } from "../components/ui";
+
+export type Decision = "approve" | "reject";
+const MAX_QUANTITY = 1_000_000;
 
 interface Props {
-  item: PendingApproval; // the inbox entry being decided
-  onDone: (workflowId: string) => void;
-  onBack: () => void;
+  info: WorkflowStatus;
+  trace: Trace | null;
+  editsLeft: number | undefined; // demo only
+  onDecide: (kind: Decision, quantity: number | undefined, note: string) => void;
+  onStale: () => void;           // the request changed on the server: read it again
+  back: React.ReactNode;
+  children: React.ReactNode;     // the saved activity
 }
 
-function Field({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <div className="field-row" style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-      <strong style={{ minWidth: 160 }}>{label}</strong>
-      <span>{value ?? "—"}</span>
-    </div>
-  );
-}
-
-/** Reviewers only: see what is being bought and the checks that ran, then decide. */
-export default function ApprovalPage({ item, onDone, onBack }: Props) {
+/** For someone who may decide this request: try a quantity, then approve or reject. */
+export default function ApprovalPage({ info, trace, editsLeft, onDecide, onStale, back, children }: Props) {
+  const { summary, workflow_id: id } = info;
+  const { revision, required_role, due_at } = info.approval!;
+  const original = summary.quantity ?? 0;
+  const [text, setText] = useState(String(original));
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [failed, setFailed] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [dialog, setDialog] = useState<Decision | null>(null);
   const [note, setNote] = useState("");
-  const [editQty, setEditQty] = useState("");
-  const [rejectReason, setRejectReason] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const trace = useLoad(() => getWorkflowTrace(item.workflow_id), [item.workflow_id]);
+  const [noteError, setNoteError] = useState("");
 
-  const newQty = editQty.trim() === "" ? undefined : Number(editQty);
-  const qtyInvalid = newQty !== undefined && !(newQty > 0);
+  const quantity = Number(text);
+  const whole = Number.isInteger(quantity) || !Number.isInteger(original);
+  const valid = quantity > 0 && quantity <= MAX_QUANTITY && whole;
+  const changed = quantity !== original;
+  const ready = valid && preview?.proposed.quantity === quantity ? preview : null;
+  const noEdits = changed && editsLeft === 0;
+  const total = ready ? usd(ready.proposed.total_usd) : "…";
 
-  async function decide(action: () => Promise<void>) {
-    setBusy(true);
-    setError(null);
-    try {
-      await action();
-      onDone(item.workflow_id);
-    } catch (err) {
-      setError(errorMessage(err)); // 403 (not allowed) and 409 (already decided) land here
-    } finally {
-      setBusy(false);
-    }
+  // The server calculates every total. Approval stays locked until it has answered for
+  // exactly the quantity on screen.
+  useEffect(() => {
+    if (!valid) return;
+    let stale = false;
+    setFailed("");
+    const timer = setTimeout(async () => {
+      try {
+        const result = await previewQuantity(id, quantity, revision);
+        if (!stale) setPreview(result);
+      } catch (err) {
+        if (stale) return;
+        setFailed(errorMessage(err));
+        if (err instanceof ApiError && err.status === 409) onStale();
+      }
+    }, 250);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [id, quantity, valid, revision, attempt]);
+
+  const change = (by: number) =>
+    setText(String(Math.min(MAX_QUANTITY, Math.max(1, Math.floor(quantity || 0) + by))));
+
+  function open(kind: Decision) {
+    setNoteError("");
+    setDialog(kind);
   }
 
-  function handleReject() {
-    if (!rejectReason.trim()) {
-      setError("Please provide a rejection reason.");
+  function confirm(e: React.FormEvent) {
+    e.preventDefault();
+    if (dialog === "reject" && !note.trim()) {
+      setNoteError("Enter a reason before rejecting.");
       return;
     }
-    decide(() => rejectWorkflow(item.workflow_id, rejectReason));
+    setDialog(null);
+    onDecide(dialog!, dialog === "approve" && changed ? quantity : undefined, note.trim());
   }
 
-  return (
-    <div className="card">
-      <div className="toolbar">
-        <h2 style={{ margin: 0 }}>Approval required</h2>
-        <button className="btn" onClick={onBack}>← Back to inbox</button>
-      </div>
-      <p className="hint">
-        No purchase order is created until this request is approved. Totals are always
-        recalculated by the system.
-      </p>
+  const unit = price(summary.unit_price, summary.currency);
+  const vendor = trace?.steps.find(s => s.tool_name === "lookup_vendor")?.result.status;
+  const budget = trace?.steps.find(s => s.tool_name === "check_budget")?.result.available_usd;
+  const warnings = ready?.warnings.map(text => <Banner key={text} title="Check before approving">{text}</Banner>);
 
-      <h3 className="section-title">Purchase</h3>
-      <Field label="Item" value={item.item_description} />
-      <Field label="Quantity" value={item.quantity} />
-      <Field label="Unit price"
-             value={item.unit_price === null ? null : `${item.currency ?? ""} ${item.unit_price}`} />
-      <Field label="Total (USD)" value={item.amount_usd ? `$${item.amount_usd}` : null} />
-      <Field label="Vendor" value={item.vendor_name} />
-      <Field label="Cost center" value={item.cost_center} />
-      <Field label="Risk tier" value={<TierChip tier={item.risk_tier} />} />
-      <Field label="Needs approval from" value={item.required_role} />
-      <Field label="Decision due" value={formatDate(item.expires_at)} />
-      {item.risk_reasons.length > 0 && (
-        <div className="field-row">
-          <strong>Risk reasons</strong>
-          <ul style={{ paddingLeft: 20, fontSize: 13, color: "#6b7280", marginTop: 4 }}>
-            {item.risk_reasons.map((r, i) => <li key={i}>{r}</li>)}
-          </ul>
+  return <>
+    <div className="split review">
+      <div>
+        <div className="quantity">
+          <div><strong>Quantity</strong><p>{unit} each</p></div>
+          <div className="qtywrap">
+            <button className="link" disabled={!changed} onClick={() => setText(String(original))}>Restore {original}</button>
+            <div className="counter">
+              <button aria-label="Decrease quantity" disabled={quantity <= 1} onClick={() => change(-1)}>
+                <Icon name="minus" size={15} /></button>
+              <input type="number" inputMode="numeric" aria-label="Proposed quantity" value={text}
+                     aria-invalid={!valid} onChange={e => setText(e.target.value)} />
+              <button aria-label="Increase quantity" disabled={quantity >= MAX_QUANTITY} onClick={() => change(1)}>
+                <Icon name="plus" size={15} /></button>
+            </div>
+          </div>
         </div>
-      )}
-
-      <div style={{ margin: "20px 0" }}>
-        <Notice loading={trace.loading} error={trace.error} onRetry={trace.reload} />
-        {trace.data && <TraceView trace={trace.data} timeline={false} />}
+        {valid && <Comparison
+          from={{ label: `Under review · ${original}`, amount: usd(summary.total_usd) }}
+          to={{ label: `Proposed · ${quantity}`, amount: total }} />}
+        <div className="flags">
+          {!valid && <Banner title="Enter a whole quantity">Use 1 to 1,000,000 units.</Banner>}
+          {failed && <Banner title="Total not confirmed" action={
+            <button className="quiet" onClick={() => setAttempt(attempt + 1)}>Try again</button>
+          }>{failed} Approval is locked until the total is calculated.</Banner>}
+          {warnings}
+          {noEdits && <Banner title="No edit rechecks left">Restore the submitted quantity, or reject with a reason.</Banner>}
+        </div>
+        <section className="rule">
+          <h2>{required_role === "MANAGER" ? "Why a manager?" : `Why ${roleName(required_role)}?`}</h2>
+          <p>{info.risk_reasons.join(". ") || "The risk rules require a reviewer."}</p>
+        </section>
+        <div className="findings">
+          <Finding icon="building" title={summary.vendor_name ?? "Unknown supplier"}>
+            {typeof vendor === "string" ? `${roleName(vendor)} supplier`
+              : trace ? "Not found in the supplier registry" : "Supplier check not loaded"}
+          </Finding>
+          <Finding icon="wallet" title={typeof budget === "number" ? `${usd(budget)} available` : "Budget not confirmed"}>
+            {summary.cost_center ?? "No cost center"} · Last budget check
+          </Finding>
+          {children}
+        </div>
       </div>
-
-      <hr className="divider" />
-
-      <label htmlFor="note">Reviewer note (optional)</label>
-      <input id="note" value={note} onChange={(e) => setNote(e.target.value)}
-             placeholder="Add a comment before approving…" />
-
-      <label htmlFor="qty">Change the quantity (optional — every check is run again)</label>
-      <input id="qty" type="number" min="0" step="any" value={editQty}
-             onChange={(e) => setEditQty(e.target.value)}
-             placeholder={item.quantity === null ? "New quantity" : `Currently ${item.quantity}`} />
-      {qtyInvalid && <p className="error-msg">The quantity must be greater than zero.</p>}
-
-      <button className="btn btn-success" disabled={busy || qtyInvalid}
-              onClick={() => decide(() => approveWorkflow(item.workflow_id, newQty, note))}>
-        {busy ? "Processing…" : newQty !== undefined ? `Approve with quantity ${editQty}` : "Approve"}
-      </button>
-
-      <hr className="divider" />
-
-      <label htmlFor="reason">Rejection reason (required to reject)</label>
-      <input id="reason" value={rejectReason} onChange={(e) => setRejectReason(e.target.value)}
-             placeholder="Why is this request being rejected?" />
-      <button className="btn btn-danger" onClick={handleReject} disabled={busy}>
-        {busy ? "Processing…" : "Reject"}
-      </button>
-
-      {error && <p className="error-msg" style={{ marginTop: 12 }}>{error}</p>}
+      <aside>
+        <Slip label="Proposed amount" amount={total}
+              line={`${valid ? quantity : "—"} × ${unit}${ready?.fx_rate && ready.fx_rate !== 1 ? ` · FX ${ready.fx_rate}` : ""}`}>
+          <Detail label="Supplier">{summary.vendor_name ?? "—"}</Detail>
+          <Detail label="Cost center">{summary.cost_center ?? "—"}</Detail>
+          {changed && <Detail label="Under review">{usd(summary.total_usd)}</Detail>}
+          <Detail label="Order">None yet</Detail>
+        </Slip>
+        <div className="actions decide">
+          <button className="quiet danger" onClick={() => open("reject")}>Reject</button>
+          <button className="primary" disabled={!ready || noEdits} onClick={() => open("approve")}>
+            <Icon name="check" size={17} />Approve{ready && ` ${total}`}
+          </button>
+        </div>
+        <p className="disclaimer"><Icon name="info" size={15} />
+          <span>No order yet. {changed ? "An edited quantity is checked again." : "Approval starts the order step."} Target decision {shortDate(due_at)}.</span>
+        </p>
+        <Tip>Change the quantity to preview a new total. Nothing is recorded until you approve or reject.
+          {editsLeft !== undefined && ` ${editsLeft} edit ${editsLeft === 1 ? "recheck" : "rechecks"} left.`}</Tip>
+        {back}
+      </aside>
     </div>
-  );
+
+    {dialog && <Dialog title={dialog === "reject" ? "Reject request?" : `Approve ${total}?`} close={() => setDialog(null)}>
+      <form onSubmit={confirm}>
+        <p>{dialog === "reject"
+          ? `This rejects the submitted request for ${usd(summary.total_usd)}. No order is created.${changed ? " Your quantity change is discarded." : ""}`
+          : changed
+            ? `You are changing the quantity from ${original} to ${quantity}. Every check runs again. A higher risk tier needs a new approval.`
+            : "The order step checks the supplier and budget again, so an approved order can still fail."}</p>
+        {dialog === "approve" && warnings}
+        <label htmlFor="reviewer">{dialog === "reject" ? "Reason for rejection" : "Reviewer note (optional)"}</label>
+        <textarea id="reviewer" rows={3} maxLength={1000} value={note} onChange={e => setNote(e.target.value)}
+                  aria-invalid={!!noteError} aria-describedby={noteError ? "reviewer-error" : undefined}
+                  placeholder={dialog === "reject" ? "Tell the requester what needs to change" : "Explain your decision"} />
+        {noteError && <p id="reviewer-error" role="alert" className="error-msg">{noteError}</p>}
+        <div className="actions">
+          <button type="button" className="quiet" onClick={() => setDialog(null)}>Cancel</button>
+          <button type="submit" className="primary">{dialog === "reject" ? "Confirm rejection" : "Confirm approval"}</button>
+        </div>
+      </form>
+    </Dialog>}
+  </>;
 }

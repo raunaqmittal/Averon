@@ -124,7 +124,18 @@ footer .link { font-size: 12.5px; }
 .notice p { color: inherit; margin-top: 3px; font-size: 13px; }
 .notice .quiet { color: var(--ink); }
 .error-msg { color: var(--danger); font-size: 13px; margin: 8px 0; }
-.busy { margin-bottom: 16px; }
+.busy {
+  position: fixed;
+  z-index: 1;
+  bottom: 22px;
+  left: 50%;
+  translate: -50%;
+  padding: 10px 18px;
+  border-radius: 9px;
+  background: var(--slip);
+  color: white;
+  white-space: nowrap;
+}
 
 body:has(dialog[open]) { overflow: hidden; }
 dialog {
@@ -168,7 +179,7 @@ dialog .actions button { min-height: 45px; }
   .menu { display: flex; padding: 8px; margin-left: -8px; }
   .brand { font-size: 21px; gap: 6px; }
   main, footer { width: calc(100% - 56px); }
-  .intro { display: block; }
+  .intro:not(:has(> .state)) { display: block; }
   .intro .quiet { margin-top: 10px; }
 }
 @media (max-width: 840px) {
@@ -195,7 +206,7 @@ dialog .actions button { min-height: 45px; }
   .path b { width: auto; flex: 1; }
   .path i { width: 21px; height: 21px; font-size: 11px; }
   .path span { font-size: 12px; gap: 6px; }
-  .intro { margin-bottom: 15px; }
+  .intro { display: block; margin-bottom: 15px; }
   .intro p { font-size: 14px; }
   .intro .quiet { border: 0; padding: 2px 0; min-height: 28px; background: none; color: var(--act); font-size: 13px; }
   .notice { flex-wrap: wrap; padding: 14px; gap: 10px; }

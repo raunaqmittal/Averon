@@ -28,6 +28,7 @@ BUSINESS_ROUTES = {
     ("GET", "/api/v1/workflows/{workflow_id}/status"),
     ("GET", "/api/v1/workflows/{workflow_id}"),
     ("GET", "/api/v1/approvals/pending"),
+    ("POST", "/api/v1/approvals/{workflow_id}/preview"),
     ("POST", "/api/v1/approvals/{workflow_id}/approve"),
     ("POST", "/api/v1/approvals/{workflow_id}/reject"),
 }
@@ -38,6 +39,7 @@ REVIEWER_ONLY = {r for r in BUSINESS_ROUTES if "/approvals/" in r[1]}
 BODIES = {
     "/api/v1/demo/role": {"role": "FINANCE"},
     "/api/v1/workflows": {"request_text": "Order 4 mice at $95 each from CDW Corp."},
+    "/api/v1/approvals/{workflow_id}/preview": {"quantity": 2},
     "/api/v1/approvals/{workflow_id}/approve": {},
     "/api/v1/approvals/{workflow_id}/reject": {"rejection_reason": "no"},
 }

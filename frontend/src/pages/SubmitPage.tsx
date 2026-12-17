@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { pendingRequest } from "../api/client";
 import { Icon, type IconName } from "../components/Icon";
-import { Banner, Detail, Dialog, Finding } from "../components/Workspace";
+import { Banner, Detail, Dialog, Finding, Slip } from "../components/Workspace";
 
 interface Example {
   icon: IconName; title: string; supplier: string; center: string;
@@ -37,7 +37,9 @@ function price(example: Example, unit = false) {
   }).format(example.unit * (unit ? 1 : example.count));
 }
 
-function Receipt({ example }: { example?: Example }) {
+/** Estimate for an unedited example. A custom request has no total until it is checked. */
+export function Receipt({ text, label = "Example estimate" }: { text: string; label?: string }) {
+  const example = examples.find(item => item.text === text);
   if (!example) return (
     <section className="slip empty">
       <div className="bar"><span>Purchase summary</span><Icon name="file" size={24} /></div>
@@ -46,17 +48,12 @@ function Receipt({ example }: { example?: Example }) {
     </section>
   );
   return (
-    <section className="slip">
-      <div className="bar"><span>Example estimate</span><Icon name={example.icon} size={25} /></div>
-      <div className="big"><strong>{price(example)}</strong><span>{example.currency ?? "USD"}</span></div>
-      <p className="slipline">{example.count} {example.item} × {price(example, true)}</p>
-      <div className="tear" />
-      <div className="slipdetail">
-        <Detail label="Supplier">{example.supplier}</Detail>
-        <Detail label="Cost center">{example.center}</Detail>
-        <Detail label="Unit price">{price(example, true)}</Detail>
-      </div>
-    </section>
+    <Slip label={label} icon={example.icon} amount={price(example)} currency={example.currency}
+          line={`${example.count} ${example.item} × ${price(example, true)}`}>
+      <Detail label="Supplier">{example.supplier}</Detail>
+      <Detail label="Cost center">{example.center}</Detail>
+      <Detail label="Unit price">{price(example, true)}</Detail>
+    </Slip>
   );
 }
 
@@ -73,6 +70,8 @@ interface Props {
   onRequester: () => void;
   onHistory: () => void;
   notice: React.ReactNode;
+  reuse: string;          // the text of an earlier request to correct and submit again
+  onReused: () => void;
 }
 
 export default function SubmitPage(props: Props) {
@@ -110,6 +109,13 @@ export default function SubmitPage(props: Props) {
       setModal("replace");
     } else replace(value);
   }
+
+  // Asks before replacing an edited draft, like choosing an example does.
+  useEffect(() => {
+    if (!props.reuse) return;
+    choose(props.reuse);
+    props.onReused();
+  }, [props.reuse]);
 
   function choices(all = false) {
     return <div className="choices">
@@ -201,7 +207,7 @@ export default function SubmitPage(props: Props) {
         </section>
       </div>
       <aside>
-        <div id="estimate" aria-live="polite"><Receipt example={example} /></div>
+        <div id="estimate" aria-live="polite"><Receipt text={text} /></div>
         {props.guide && (
           <section className="onboard">
             <div className="bar">
@@ -231,7 +237,7 @@ export default function SubmitPage(props: Props) {
     </Dialog>}
     {modal === "sample" && <Dialog title="Sample decision" close={close}>
       <p>This read-only illustration uses synthetic data. It consumes no runs and creates no order.</p>
-      <Receipt example={examples[1]} />
+      <Receipt text={examples[1].text} />
       <Finding icon="circle" title="Example outcome · Automatically approved">
         A small purchase from a preferred supplier can qualify if budget, policy and verification checks pass.
       </Finding>

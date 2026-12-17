@@ -52,10 +52,10 @@ export default function RequestsPage({ isReviewer, onOpen, onNew }: Props) {
           <button className="entry" key={w.workflow_id} onClick={() => onOpen(w.workflow_id)}>
             <span className="tile"><Icon name="file" size={20} /></span>
             <span className="item">
-              <strong>{w.vendor_name ?? "Purchase request"}</strong>
+              <strong>{w.item_description ?? w.vendor_name ?? "Purchase request"}</strong>
               <span>
-                {w.workflow_id.slice(0, 8)}<span className="when"> · {shortDate(w.created_at)}</span>
-                {w.ers !== null && ` · Score ${Math.round(w.ers * 100)}%`}
+                {w.workflow_id.slice(0, 8)}{w.item_description && w.vendor_name && ` · ${w.vendor_name}`}
+                <span className="when"> · {shortDate(w.created_at)}</span>
               </span>
             </span>
             <span className="moment">{shortDate(w.created_at)}</span>
