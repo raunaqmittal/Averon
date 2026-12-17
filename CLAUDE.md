@@ -46,7 +46,7 @@ Never trade essential security, validation, reliability or test coverage for few
 | Database | Neon Serverless Postgres + `pgvector` (`halfvec(768)`) + `tsvector` | Migrations 001–005; vendors, budgets, staff users and 6 policy documents loaded |
 | RAG | `pgvector` HNSW + `tsvector` GIN, SQL RRF, CRAG grading | Implemented in `src/averon/retrieval/` (`parser`, `chunker`, `embedder`, `store`, `crag`) |
 | Auth | Bearer token | Staff: API key per user. Visitors: short-lived demo session token with private budgets (`db/demo.py`). Both SHA-256 hashed; roles REQUESTER / MANAGER / FINANCE / ADMIN; `current_user` / `reviewer` in `api/middleware.py` on every business route; reviewer authority checked in `ApprovalService.decide()` |
-| Evaluation | ProcureBench-35 + ablations | Offline (scripted LLM, network guard): 33/35. Real models (`run_eval.py --api-url`, 2026-12-17): 31/35. Reports go to `evals/reports/` (git-ignored) |
+| Evaluation | ProcureBench-35 + ablations | Offline (scripted LLM, network guard): 33/35. Real models (`run_eval.py --api-url`, 2026-12-17): 31/35 in the full run, 33/35 after fixes. Reports go to `evals/reports/` (git-ignored) |
 | Frontend | React 18 + TypeScript + Vite 7 | `frontend/`: no sign-in needed for visitors, one page per request from checks to outcome, evidence panel, inbox, statistics, policies. Plain CSS, hash URLs (no router). 31 Vitest and 21 Playwright tests |
 | Packaging | `uv` + `pyproject.toml` | Active (`src` layout) |
 
@@ -129,7 +129,7 @@ Features are complete and frozen: only tests, fixes and documentation from here.
 **Verified locally** (pgvector Postgres; LLM, embeddings and FX faked): 510 backend, 31 Vitest and 21 Playwright tests; `ruff` clean; `mypy` 0 errors.
 
 **Keep in mind:**
-- Real-model score: 31/35. PB-29 and PB-34 are documented mismatches. PB-32 and PB-35 were fixed after that run and are not yet confirmed with real models. The prompts were tuned on these cases, so a later score is not independent.
+- Real-model score: 31/35 in the full run; 33/35 after fixes (8 cases rerun, 27 results kept). PB-29 and PB-34 are documented mismatches. The prompts were tuned on these cases, so 33/35 is not independent.
 - The benchmark contains no false claims, so it does not show how often the verifier catches one.
 - Groq's free plan allows 100 requests a day for the fast model; a purchase uses 2. Benchmark runs and the live site share it.
 - When `EMBEDDING_MODEL` changes, clear the corpus and ingest again. Never mix old and new vectors (`Docs/deployment.md`).

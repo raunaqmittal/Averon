@@ -82,10 +82,11 @@ This prints a **scripted simulation** for use when there is no internet. Its sco
 
 | Measurement | Result | What it means |
 |---|---|---|
-| Benchmark, real models | 31 of 35 | Full system with real AI (2026-12-17) |
-| Orders wrongly created or withheld | 0 of 35 | In the same run |
+| Benchmark, real models, full run | 31 of 35 | Full system with real AI (2026-12-17) |
+| Benchmark, real models, after fixes | 33 of 35 | 8 cases rerun the same day, the other 27 results kept |
+| Orders wrongly created or withheld | 0 of 35 | Before and after the fixes |
 | Benchmark, offline | 33 of 35 | AI answers are scripted, so it tests the code only |
-| Claims confirmed by the second AI | 111 of 118 | The other 7 look correct on reading, so the checker is strict |
+| Claims confirmed by the second AI | 119 of 128 | Most of the other 9 look correct on reading, so the checker is strict |
 | Automated tests | 510 backend, 31 frontend, 21 browser | AI services are faked |
 
 **Verification ablation (offline).** Three faults were planted in real workflows:
@@ -98,8 +99,8 @@ This prints a **scripted simulation** for use when there is no internet. Its sco
 
 **Be open about these:**
 
-- The 31 of 35 run led to several fixes. Two of them have not been confirmed with real models yet, and a later score on the same cases is not independent proof.
-- One policy document contained the expected answer for the mice example during that run. It has since been removed.
+- The 31 of 35 run led to several fixes. The two cases they targeted now pass, but 33 of 35 is not independent proof, because the same cases guided the fixes.
+- One policy document contained the expected answer for the mice example during the full run. It was removed, and that case still passed when it was rerun.
 - No benchmark case contains a false claim, so it does not measure how often the second AI catches one.
 
 ---

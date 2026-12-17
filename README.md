@@ -45,14 +45,15 @@ A request with missing details is sent back with questions. A blacklisted suppli
 |---|---|
 | Backend tests | 510 pass, against a real PostgreSQL with the AI services faked |
 | Frontend tests | 31 unit and 21 browser tests pass |
-| ProcureBench-35, real models | **31 of 35** |
+| ProcureBench-35, real models, full run | **31 of 35** |
+| ProcureBench-35, real models, after fixes | **33 of 35** (8 cases rerun, 27 results kept) |
 | ProcureBench-35, offline (scripted AI) | 33 of 35 |
 
 How to read the benchmark:
 
 - No order was wrongly created or wrongly withheld in any of the 35 cases.
-- Two of the four misses are known: in PB-29 the app follows the policy rather than the expected answer, and PB-34 is a policy question, which Averon does not answer.
-- The other two (PB-32, PB-35) were fixed after the run. The fixes have not been confirmed with real models yet.
+- Two misses remain. In PB-29 the app follows the policy rather than the expected answer, and PB-34 is a policy question, which Averon does not answer.
+- The other two (PB-32, PB-35) were fixed after the full run and then passed with real models. The fixes were guided by these cases, so 33 of 35 is not an independent measurement.
 - The offline score tests everything after extraction. It says nothing about AI quality.
 
 ## Known limits

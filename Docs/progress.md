@@ -178,20 +178,26 @@ axe-core found no WCAG 2.2 A/AA violations on 15 screens and dialogs, each at 13
 | PB-35: the model called the optional delivery date missing, so a complete request was stopped. | Code alone decides what is missing. |
 | PB-32: "a server rack component" was asked for a quantity. | The prompt says "a", "an" or "one" means quantity 1. |
 
-The last two fixes were made **after** the 31 of 35 run and have not been confirmed with real models: Groq's daily limit was reached. The prompt, query and grader changes were guided by these same cases, so a later score is not an independent measurement.
+The last two fixes were made **after** the 31 of 35 run and confirmed by the rerun below. The prompt, query and grader changes were guided by these same cases, so a later score is not an independent measurement.
 
 - 118 claims were written and 7 were not confirmed (PB-05, 06, 16, 22, 30, 31, 33). All seven restate policy and look correct, so the verifier is strict rather than wrong. Those requests needed a reviewer anyway. No case contained a false claim, so this does not show that false claims are caught.
 - A full run used 172 chat-model calls and about 211,000 tokens.
 - **Capacity:** the free Groq plan allows 100 requests a day for `gpt-oss-20b`, and a purchase uses 2. That is about 50 purchases a day for the live site and the benchmark together.
 - `run_eval.py --api-url` takes `--cases`, merges partial runs and keeps what the models extracted and claimed.
 
+### Rerun after the fixes (2026-12-17, 22:20)
+
+**33 of 35** when the new results replace the old ones. Eight cases were rerun with real models and the corrected policy text, and all passed: PB-32 and PB-35 (the two failures), PB-10, 11, 12, 13 and 28 (still ask when details are missing), and PB-01 (still approved automatically without the demo answer in the policy). The other 27 results are from the full run, with the old policy text. No retries or provider errors occurred.
+
+Across all current results, 119 of 128 claims were confirmed. The two new unconfirmed claims are in PB-32 (a rack component counts as "Servers", which is debatable) and PB-35 (the seats handle personal data, which the request states).
+
 ### Policy text changed after the benchmark
 
-`hardware_cap_schedule.md` contained a "Demo Scenario Reference" section with the expected answer of the mice example. It was removed, so the 31 of 35 run used the old text. `scripts/ingest.py` now also deletes the chunks left over when a document gets shorter. The file was ingested again on Neon the same day.
+`hardware_cap_schedule.md` contained a "Demo Scenario Reference" section with the expected answer of the mice example. It was removed, so the full run used the old text. `scripts/ingest.py` now also deletes the chunks left over when a document gets shorter. The file was ingested again on Neon the same day.
 
 ### Still to do
 
-Manual test on the deployed site and a phone, a screen reader check, and a rerun of the benchmark cases touched by the last two fixes.
+Manual test on the deployed site and a phone, and a screen reader check.
 
 ---
 
