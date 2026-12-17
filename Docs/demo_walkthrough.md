@@ -24,13 +24,15 @@ Averon checks purchase requests. An employee writes what they want to buy. An AI
 
 ## 3. Live demo
 
+The site opens with five short welcome screens: what Averon is, what makes it different, and the limits of free hosting. Press **Next** to reach the request editor. A refresh does not show them again. The same information is on the **About** page, which opens from the menu or the Averon logo.
+
 Results come from real models and live exchange rates, so wording and converted amounts vary slightly.
 
 ### Example 1 — Design team monitors (manager approval)
 
 *"Buy 3 monitors at $400 each from Dell Technologies for the design team. Cost center MARKETING."*
 
-1. Press **Submit for review** and point out the live steps.
+1. Press **Run purchase checks** and point out the live steps.
 2. The total is $1,200, which is over $500, so a manager must decide. No order exists yet.
 3. Open the evidence panel: checks, verified claims, policy sources and timeline.
 4. Choose **Review as Manager**. The same request stays open.
@@ -87,7 +89,7 @@ This prints a **scripted simulation** for use when there is no internet. Its sco
 | Orders wrongly created or withheld | 0 of 35 | Before and after the fixes |
 | Benchmark, offline | 33 of 35 | AI answers are scripted, so it tests the code only |
 | Claims confirmed by the second AI | 119 of 128 | Most of the other 9 look correct on reading, so the checker is strict |
-| Automated tests | 510 backend, 31 frontend, 21 browser | AI services are faked |
+| Automated tests | 510 backend, 31 frontend, 27 browser | AI services are faked |
 
 **Verification ablation (offline).** Three faults were planted in real workflows:
 

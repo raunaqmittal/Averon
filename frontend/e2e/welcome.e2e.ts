@@ -1,0 +1,53 @@
+// The introduction and the About page. Runs on a desktop and a phone screen.
+import { expect, test } from "@playwright/test";
+import { button, fits, MONITORS, skipWelcome, submit, title } from "./steps";
+
+const slides = ["Welcome to Averon", "This is a demo", "What Averon does", "What makes it different", "Limits of free hosting"];
+
+test("the welcome screens lead to the editor and stay away after a refresh", async ({ page }) => {
+  await page.goto("/");
+  await expect(button(page, "Previous")).toBeDisabled();
+  for (const slide of slides) {
+    await title(page, slide);
+    await fits(page);
+    await expect(button(page, "Next")).toBeInViewport();
+    await button(page, "Next").click();
+  }
+  await expect(page.locator("#draft")).toBeVisible();
+  await page.reload();
+  await expect(page.locator("#draft")).toBeVisible();
+
+  const opened = await page.context().newPage();   // opening the site again shows it again
+  await opened.goto("/");
+  await button(opened, "Next").click();
+  await title(opened, slides[1]);
+  await button(opened, "Previous").click();
+  await title(opened, slides[0]);
+});
+
+test("a refresh during the welcome opens the app", async ({ page }) => {
+  await page.goto("/");
+  await title(page, slides[0]);
+  await page.reload();
+  await expect(page.locator("#draft")).toBeVisible();
+});
+
+test("the logo opens About, without a session and as a reviewer", async ({ page }) => {
+  await skipWelcome({ page });
+  await page.goto("/");
+  await button(page, "About Averon").click();
+  await title(page, "About Averon");
+  for (const slide of slides.slice(1)) await expect(page.getByRole("heading", { name: slide })).toBeVisible();
+  await fits(page);
+  expect(await page.evaluate(() => sessionStorage.getItem("averon_api_key"))).toBeNull();
+
+  await page.goto("/#/new");
+  await submit(page, MONITORS);
+  await button(page, "Review as Manager").click();
+  await title(page, "Review the purchase");
+  await button(page, "About Averon").click();
+  await title(page, "About Averon");
+  await expect(page.locator(".role")).toContainText("Manager");
+  await page.reload();
+  await title(page, "About Averon");
+});

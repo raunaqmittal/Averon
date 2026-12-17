@@ -1,6 +1,8 @@
 // What a visitor does. Runs on a desktop and a phone screen.
 import { expect, test } from "@playwright/test";
-import { approve, button, fits, MICE, MONITORS, quantity, review, SEATS, submit, title } from "./steps";
+import { approve, button, fits, MICE, MONITORS, quantity, review, SEATS, skipWelcome, submit, title } from "./steps";
+
+test.beforeEach(skipWelcome);
 
 test("nothing is sent before the visitor submits, and the draft is kept", async ({ page }) => {
   const calls: string[] = [];

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { getDirectory, submitWorkflow, type DemoRole, type Directory } from "./api/client";
 import { Icon, Mark } from "./components/Icon";
 import { Banner, Choice, Detail, Dialog, Empty, PageHead, Progress, Shell } from "./components/Workspace";
+import AboutPage from "./pages/AboutPage";
 import InboxPage from "./pages/InboxPage";
 import PoliciesPage from "./pages/PoliciesPage";
 import RequestsPage from "./pages/RequestsPage";
@@ -9,12 +10,13 @@ import SignInPage from "./pages/SignInPage";
 import StatsPage from "./pages/StatsPage";
 import StatusPage from "./pages/StatusPage";
 import SubmitPage, { draftKey } from "./pages/SubmitPage";
+import WelcomePage from "./pages/WelcomePage";
 import { useSession } from "./useSession";
 import "./App.css";
 
 const destinations = {
   new: "New request", requests: "My requests", inbox: "Inbox",
-  policies: "Policies", stats: "Statistics",
+  policies: "Policies", stats: "Statistics", about: "About",
 };
 type Page = keyof typeof destinations;
 type Panel = "menu" | "roles" | "session" | "login" | "exit";
@@ -32,6 +34,7 @@ function go(page: Page, id = "") {
 
 export default function App() {
   const [{ page, id }, setRoute] = useState(route);
+  const [welcome, setWelcome] = useState(() => !sessionStorage.getItem("averon_welcomed"));
   const [panel, setPanel] = useState<Panel | null>(null);
   const [guide, setGuide] = useState(() => sessionStorage.getItem("averon_guide") !== "off");
   const [cleared, setCleared] = useState(0); // remounts the editor when its draft is removed
@@ -48,8 +51,9 @@ export default function App() {
   const restricted = page === "inbox" || page === "stats";
   const pages = (Object.keys(destinations) as Page[]).filter(key =>
     demo || reviewer || (key !== "inbox" && key !== "stats"));
-  const locked = !user && !restoring && page !== "new"; // a link to an inner page, with no session yet
-  const active = user || locked ? page : "new";
+  const free = page === "new" || page === "about"; // these need no session
+  const locked = !user && !restoring && !free; // a link to an inner page, with no session yet
+  const active = user || locked || free ? page : "new";
   const staffId = !demo ? user.user_id : undefined;
   const runs = user?.runs_remaining;
 
@@ -65,8 +69,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    document.title = (id ? "Purchase request" : destinations[active]) + " · Averon";
-  }, [active, id]);
+    document.title = (welcome ? "Welcome" : id ? "Purchase request" : destinations[active]) + " · Averon";
+  }, [welcome, active, id]);
+
+  // Remembered for this tab from the start, so a refresh never shows the welcome again.
+  useEffect(() => sessionStorage.setItem("averon_welcomed", "1"), []);
 
   function toggleGuide() {
     sessionStorage.setItem("averon_guide", guide ? "off" : "on");
@@ -79,7 +86,7 @@ export default function App() {
     close();
     session.setMessage("");
     if (next === "new" && user?.is_demo && !user.can_submit) select("REQUESTER", "new");
-    else if (user || next === "new") go(next);
+    else if (user || next === "new" || next === "about") go(next);
     else session.run("Opening…", async () => go(next)); // the first visit starts a private demo
   }
 
@@ -138,6 +145,9 @@ export default function App() {
     <Icon name="down" size={14} />
   </button>;
 
+  // useSession is already waking the server up while the visitor reads this.
+  if (welcome) return <WelcomePage onDone={() => setWelcome(false)} />;
+
   return (
     <div className={`app${guide ? "" : " nohelp"}`}>
       <div className="body">
@@ -145,8 +155,8 @@ export default function App() {
           <div className="headin">
             <button className="menu" aria-label="Open navigation" disabled={!!busy || restoring}
                     onClick={() => setPanel("menu")}><Icon name="menu" size={21} /></button>
-            <button className="brand" aria-label="Averon home" disabled={!!busy || restoring}
-                    onClick={() => navigate("new")}><Mark />Averon</button>
+            <button className="brand" aria-label="About Averon" disabled={!!busy || restoring}
+                    onClick={() => navigate("about")}><Mark />Averon</button>
             <nav aria-label="Workspace">{pages.map(next => navButton(next, false))}</nav>
             <div className="right">
               <button className="guide" aria-pressed={guide} aria-label="Guide me" onClick={toggleGuide}>
@@ -166,7 +176,7 @@ export default function App() {
           </Banner>}
           {active !== "new" && notice}
           {active !== "new" && busy && <p role="status" className="busy">{busy}</p>}
-          {restoring ? <>
+          {active === "about" ? <AboutPage /> : restoring ? <>
             {notice}
             {ready !== false && !message && <p role="status" className="spinner">Restoring your workspace…</p>}
             {(ready === false || message) && <button className="quiet" onClick={() => session.reset("")}>Forget this login</button>}

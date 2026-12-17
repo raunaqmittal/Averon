@@ -6,12 +6,14 @@ The Averon web app: React 18, TypeScript and Vite, with plain CSS. It has no rou
 
 | Screen | What it does |
 |---|---|
-| New request | Editable purchase request with examples and an optional guide. Opens first, with no sign-in. |
+| Welcome | Five full-screen slides, shown once per browser tab and not after a refresh |
+| New request | Editable purchase request with examples and an optional guide. No sign-in. |
 | Requests | The visitor's requests, with status filters |
 | Request page | One page from the first check to the outcome: live steps, review, decision, and an evidence panel (checks, verification, sources, timeline) |
 | Approval inbox | Requests the current role may decide |
 | Statistics | Counts by status and tier, average score and time |
 | Policies | The policy documents the agent uses |
+| About | The welcome information on one page, for every role. Opens from the menu or the logo. |
 | Staff sign-in | For users with an API key |
 
 Every view has its own URL (`#/requests/<id>`), so reload and Back work. The server decides who may see and do what. The app only hides what a role cannot use.
@@ -36,7 +38,7 @@ npm run build      # type check and production build into dist/
 
 ```bash
 npm test           # 31 unit tests: API client and display helpers
-npm run test:e2e   # 21 browser tests: 15 desktop, 6 phone
+npm run test:e2e   # 27 browser tests: 18 desktop, 9 phone
 ```
 
 The browser tests run the real app with faked AI. They need an installed Chrome and the local test database (see the [main README](../README.md)).

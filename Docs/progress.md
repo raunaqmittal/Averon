@@ -195,6 +195,10 @@ Across all current results, 119 of 128 claims were confirmed. The two new unconf
 
 `hardware_cap_schedule.md` contained a "Demo Scenario Reference" section with the expected answer of the mice example. It was removed, so the full run used the old text. `scripts/ingest.py` now also deletes the chunks left over when a document gets shorter. The file was ingested again on Neon the same day.
 
+### Welcome screens and About page (2026-12-17)
+
+Added on request after the feature freeze. The site opens with five welcome slides, once per browser tab. An About page with the same text is in the menu for every role, and the Averon logo opens it. The text lives in one list in `AboutPage.tsx`. The server wake-up starts behind the welcome. Six browser tests were added (27 in total, all passing). Checked at 1366, 768, 390 and 360 px. Frontend only: no API or database change.
+
 ### Still to do
 
 Manual test on the deployed site and a phone, and a screen reader check.

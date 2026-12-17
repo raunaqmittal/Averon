@@ -1,6 +1,8 @@
 // What happens when something goes wrong, and who may see what. Desktop only.
 import { expect, test } from "@playwright/test";
-import { approve, button, MONITORS, quantity, review, submit, title } from "./steps";
+import { approve, button, MONITORS, quantity, review, skipWelcome, submit, title } from "./steps";
+
+test.beforeEach(skipWelcome);
 
 const failure = { status: 500, contentType: "application/json", body: '{"message":"Something failed."}' };
 
@@ -69,7 +71,7 @@ test("a rejection reason is never reused as an approval note", async ({ page }) 
 test("ending the demo clears the draft and the access", async ({ page }) => {
   await page.goto("/");
   await submit(page, MONITORS);
-  await page.getByRole("button", { name: "Averon home" }).click();
+  await button(page, "New request").click();
   await page.locator("#draft").fill("Something private I typed here.");
   await page.locator("footer").getByRole("button", { name: "Demo controls" }).click();
   await button(page, "End demo").click();
